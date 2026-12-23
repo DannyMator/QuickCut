@@ -41,6 +41,11 @@ def project_arg(argv: list[str]) -> str | None:
     return None
 
 
+def urllib_path(path: str) -> str:
+    from urllib.request import pathname2url
+    return pathname2url(os.path.abspath(path))
+
+
 def self_test(report: str) -> int:
     """`QuickCut.exe --self-test report.txt`: used by the build to check a packaged app.
     Writes what it found (the windowed exe has no console) and returns 0 if usable."""
@@ -77,6 +82,20 @@ def self_test(report: str) -> int:
         lines.append(f"icon {not app_icon().isNull()}")
         ok &= not app_icon().isNull()
         del app
+        # Update check plumbing: HTTPS support is bundled and a manifest parses.
+        import ssl
+
+        from . import updates
+        lines.append(f"ssl {ssl.OPENSSL_VERSION} context {type(updates.ssl_context()).__module__}")
+        ok &= type(updates.ssl_context()).__module__.startswith("truststore")
+        man = os.path.join(d2 := tempfile.mkdtemp(), "latest.json")
+        with open(man, "w", encoding="utf-8") as f:
+            f.write('{"version": "999.0.0", "url": "https://example.invalid/setup.exe"}')
+        up = updates.fetch("file:" + urllib_path(man))
+        lines.append(f"update_manifest {up.version} newer={updates.is_newer(up.version)}")
+        ok &= updates.is_newer(up.version)
+        os.remove(man)
+        os.rmdir(d2)
     except Exception as e:  # noqa: BLE001
         lines.append(f"error {e!r}")
         ok = False

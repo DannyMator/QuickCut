@@ -60,14 +60,15 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 - **Size target:** an installer of about **120–160 MB**. Without the Qt trimming it would be closer to 300 MB.
 - **Done when:** `build.ps1` produces `QuickCut-Setup-1.0.0.exe`, and it installs and runs on a clean Windows user account with no Python and no ffmpeg.
 
-## Phase 3: Versioning and releases ✅ *(set up 2026-12-23; the workflows first run on GitHub after this is pushed)*
+## Phase 3: Versioning and releases ✅ *(done 2026-12-23: CI and the Release workflow pass on GitHub; v0.2.0 is the first release)*
 - *Result:* `tools/release.py` (bump / notes / check), `.github/workflows/ci.yml` and `release.yml`. The ffmpeg zip is mirrored as the `deps-ffmpeg-n9.1-55` pre-release in this repo.
 - *Note:* releases in a private repo can only be downloaded by people with repo access. Sharing them by link is decision 1 (Phase 4).
 - **Releasing:** bump the version, update the changelog, tag `v1.0.0`, then push.
 - **GitHub Actions:** on each tag, a `windows-latest` runner runs the tests, builds the installer, and attaches it to a **GitHub Release**. This fits in the free minutes for private repos.
 - You can still do a local build with `build.ps1` if CI isn't wanted.
 
-## Phase 4: Update notice
+## Phase 4: Update notice ✅ *(done 2026-12-23, released in v0.3.0; hosting is option (a): public [DannyMator/quickcut-releases](https://github.com/DannyMator/quickcut-releases))*
+- *Result:* `quickcut/updates.py` + an update bar and Help menu items; `tools/publish_public.py`; the Release workflow publishes to the public repo when the `RELEASES_TOKEN` secret is set.
 - On startup, a background check reads a small `latest.json` (version, download URL, notes). If there's a newer version, it shows a non-blocking "QuickCut 1.2.0 is available · Download · What's new" bar.
 - There's a "Check for updates" menu item and an option to turn the check off.
 - ⚠ **Private repo catch:** GitHub Releases in a private repo need a login, so the app can't check them. The manifest and installer have to live somewhere public by link. Options:
@@ -79,7 +80,7 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 macOS/Linux builds, silent auto-update, code signing (see below), crash reporting to a server, telemetry, and a Microsoft Store / winget listing.
 
 ## Open decisions for you
-1. **Update hosting:** (a), (b) or (c) above?
+1. ~~**Update hosting:** (a), (b) or (c) above?~~ **(a)**, a public `quickcut-releases` repo.
 2. **Code signing:** Windows SmartScreen will warn *"Windows protected your PC"* on unsigned installers, and people have to click *More info → Run anyway*. That's fine for friends and colleagues. Signing costs about $10/month (Azure Trusted Signing) or $200+/year (a certificate). Skip for v1?
 3. **Slimmer Qt:** switch to `PySide6-Essentials` (drops WebEngine etc., roughly 2/3 smaller). Earlier you said keep it for now, but for an installer it matters. OK to switch?
 4. **Moving the old folder:** after Phase 0 works, should `_composer/` in the portfolio folder be deleted, or kept as a frozen copy that your portfolio `.json` projects still open in?

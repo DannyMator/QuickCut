@@ -5,6 +5,16 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- **Update notice.** A few seconds after startup QuickCut checks for a newer version in the background. If there is one, a bar above the editor offers **Download**, **What's New** and **Skip This Version**. Nothing is downloaded or installed without you.
+- **Help ▸ Check for Updates…** and **Help ▸ Check for Updates on Startup** (on by default).
+- Installers are now also published to the public [quickcut-releases](https://github.com/DannyMator/quickcut-releases/releases/latest) repo, so they can be shared by link.
+
+### Development
+- `tools/publish_public.py` publishes a release's installer and `latest.json` to the public repo. The Release workflow runs it when the `RELEASES_TOKEN` secret is set.
+- HTTPS checks use Windows' own certificate verification (`truststore`), since Python's default check can fail on Windows.
+- `QUICKCUT_UPDATE_URL` overrides the manifest location (`off` disables the check; the tests use it).
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

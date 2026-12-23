@@ -6,8 +6,8 @@ import os
 import uuid
 
 from PySide6 import __version__ as PYSIDE_VERSION
-from PySide6.QtCore import QElapsedTimer, QProcess, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QElapsedTimer, QProcess, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
@@ -15,14 +15,14 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import __version__, applog, paths
+from . import __version__, applog, paths, updates
 from . import export as exporter
 from .applog import log
 from .canvas import CanvasView
 from .media import VIDEO_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe
 from .model import FPS, OUTSIDE_MODES, Clip, Project, fmt_time
 from .timeline import Timeline
-from .widgets import TimeSpin
+from .widgets import TimeSpin, UpdateBar
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 MAX_RECENT = 10
@@ -76,11 +76,18 @@ class MainWindow(QMainWindow):
         self.commit_timer.setInterval(350)
         self.commit_timer.timeout.connect(self.commit)
 
+        self.updater = updates.UpdateChecker(self)
+        self.updater.found.connect(self.on_update_found)
+        self.updater.current.connect(self.on_update_current)
+        self.updater.failed.connect(self.on_update_failed)
+        self.available_update: updates.Update | None = None
+
         self._build_ui()
         self._build_actions()
         self.set_project(Project(), None)
         self.resize(1600, 950)
         QTimer.singleShot(2000, self.prune_preview_cache)
+        QTimer.singleShot(3000, self.startup_update_check)
 
     # =====================================================================
     # UI construction
@@ -284,7 +291,18 @@ class MainWindow(QMainWindow):
         vsplit.addWidget(bottom)
         vsplit.setStretchFactor(0, 1)
         vsplit.setSizes([690, 260])
-        self.setCentralWidget(vsplit)
+
+        self.update_bar = UpdateBar()
+        self.update_bar.download.connect(self.download_update)
+        self.update_bar.whats_new.connect(self.show_update_notes)
+        self.update_bar.skip.connect(self.skip_update)
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(0)
+        cv.addWidget(self.update_bar)
+        cv.addWidget(vsplit, 1)
+        self.setCentralWidget(central)
 
     def _build_actions(self):
         tb = QToolBar("Main")
@@ -344,6 +362,13 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Open Log Folder", lambda: applog.open_folder(paths.log_dir()))
         m = mb.addMenu("&Help")
+        m.addAction("Check for &Updates…", lambda: self.check_for_updates(manual=True))
+        self.a_check_start = m.addAction("Check for Updates on Startup")
+        self.a_check_start.setCheckable(True)
+        self.a_check_start.setChecked(self.update_check_on_start())
+        self.a_check_start.toggled.connect(
+            lambda on: self.settings.setValue("updates/check_on_start", on))
+        m.addSeparator()
         m.addAction(f"&About {paths.APP_NAME}", self.show_about)
 
         for key, fn in (("Space", self.toggle_play), ("Left", lambda: self.step(-1)),
@@ -992,6 +1017,72 @@ class MainWindow(QMainWindow):
             "(LGPL; qt.io), each under its own license.</p>")
         box.addButton(QMessageBox.Ok)
         box.exec()
+
+    # ---- updates ---------------------------------------------------------
+    def update_check_on_start(self) -> bool:
+        return str(self.settings.value("updates/check_on_start", True)).lower() not in ("false", "0")
+
+    def startup_update_check(self):
+        if self.update_check_on_start():
+            self.check_for_updates(manual=False)
+
+    def check_for_updates(self, manual: bool = False) -> bool:
+        started = self.updater.start(manual)
+        if started:
+            log.info("checking for updates (%s)", "manual" if manual else "startup")
+        elif manual and not self.updater.busy:
+            QMessageBox.information(self, "Check for Updates", "Update checks are turned off "
+                                    "(QUICKCUT_UPDATE_URL=off).")
+        return started
+
+    def on_update_found(self, up: updates.Update, manual: bool):
+        log.info("update available: %s (have %s)", up.version, __version__)
+        skipped = self.settings.value("updates/skip_version", "")
+        if not manual and up.version == skipped:
+            log.info("update %s was skipped by the user", up.version)
+            return
+        self.available_update = up
+        self.update_bar.show_update(up.version, __version__)
+
+    def on_update_current(self, latest: str, manual: bool):
+        log.info("up to date (latest %s, have %s)", latest, __version__)
+        if manual:
+            QMessageBox.information(self, "Check for Updates",
+                                    f"You have the latest version of {paths.APP_NAME} "
+                                    f"({__version__}).")
+
+    def on_update_failed(self, msg: str, manual: bool):
+        log.warning("update check failed: %s", msg)
+        if manual:
+            QMessageBox.warning(self, "Check for Updates",
+                                f"Couldn't check for updates.\n\n{msg}")
+
+    def download_update(self):
+        up = self.available_update
+        # The browser downloads the installer; running it closes QuickCut and updates in place.
+        QDesktopServices.openUrl(QUrl(up.url if up else updates.DOWNLOADS_PAGE))
+
+    def show_update_notes(self):
+        up = self.available_update
+        if not up:
+            return
+        if not up.notes.strip():
+            QDesktopServices.openUrl(QUrl(up.notes_url or updates.DOWNLOADS_PAGE))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(f"What's New in {paths.APP_NAME} {up.version}")
+        box.setTextFormat(Qt.MarkdownText)
+        box.setText(up.notes)
+        dl = box.addButton("Download", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if box.clickedButton() is dl:
+            self.download_update()
+
+    def skip_update(self):
+        if self.available_update:
+            self.settings.setValue("updates/skip_version", self.available_update.version)
+        self.update_bar.hide()
 
     def closeEvent(self, e):
         if self.maybe_save():

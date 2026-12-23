@@ -12,6 +12,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # Keep tests away from the real %LOCALAPPDATA%\QuickCut, registry settings and logs.
 os.environ["QUICKCUT_DATA_DIR"] = tempfile.mkdtemp(prefix="quickcut-test-")
+# No network: the startup update check stays off unless a test points it somewhere.
+os.environ["QUICKCUT_UPDATE_URL"] = "off"
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 

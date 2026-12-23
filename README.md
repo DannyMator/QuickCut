@@ -28,6 +28,7 @@ To open a project directly: `.venv\Scripts\python -m quickcut "path\to\project.q
 Environment overrides (used by the tests, and handy for portable runs):
 - `QUICKCUT_DATA_DIR` moves cache, logs and settings (as an `.ini`) to another folder.
 - `QUICKCUT_FFMPEG_DIR` points to a folder that holds `ffmpeg.exe` / `ffprobe.exe`.
+- `QUICKCUT_UPDATE_URL` reads the update manifest from another URL (`file:` works too); `off` disables the update check.
 
 ## Building the installer
 
@@ -82,6 +83,13 @@ Versions follow SemVer (`MAJOR.MINOR.PATCH`). `quickcut/__init__.py` is the only
 
 Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the version, then runs `build.ps1` (tests, packaging, self-test, installer) on a fresh Windows runner. Finally it publishes a GitHub Release named "QuickCut 0.2.0", with the installer, its `.sha256`, and that version's changelog section as the notes.
 
+**Public downloads and the update notice.** This repo is private, so its releases need a GitHub login. The Release workflow therefore also publishes the installer, its `.sha256` and `latest.json` to the public [DannyMator/quickcut-releases](https://github.com/DannyMator/quickcut-releases) repo; share that repo's [latest release](https://github.com/DannyMator/quickcut-releases/releases/latest) link. The app's update check reads `https://github.com/DannyMator/quickcut-releases/releases/latest/download/latest.json`.
+- This step needs a repo secret named `RELEASES_TOKEN`: a fine-grained personal access token limited to `quickcut-releases` with **Contents: Read and write**. Without it the step is skipped with a warning.
+- To publish by hand instead (uses your own `gh` login):
+  ```powershell
+  .venv\Scripts\python tools\publish_public.py v0.2.0
+  ```
+
 - **Dry run:** start **Actions ▸ Release ▸ Run workflow** on a branch. The installer is attached to the run as an artifact and nothing is published.
 - **CI:** every push to `main` runs the tests and the packaged-app self-test (**Actions ▸ CI**).
 - **ffmpeg for builds:** it's downloaded from this repo's [`deps-ffmpeg-n9.1-55`](https://github.com/DannyMator/quickcut/releases/tag/deps-ffmpeg-n9.1-55) pre-release, a mirror of the pinned BtbN build. To change ffmpeg:
@@ -126,12 +134,13 @@ quickcut/        app package
   media.py       ffmpeg lookup, ffprobe, preview proxies, frame cache
   paths.py       data folder, settings, preview cache housekeeping
   applog.py      log file and crash dialog
+  updates.py     update check (latest.json from quickcut-releases)
   resources/     app icon
   canvas.py      canvas view and clip handles
   timeline.py    timeline widget
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
-tools/           dev scripts (make_icon.py, release.py)
+tools/           dev scripts (make_icon.py, release.py, publish_public.py)
 .github/         CI and release workflows
 packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
 build.ps1        one-command installer build

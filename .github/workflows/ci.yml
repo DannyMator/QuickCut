@@ -1,0 +1,40 @@
+# Every push to main / pull request: run the tests and check that the app still packages
+# and runs (PyInstaller + self-test). The installer itself is only built by release.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}   # fetch_deps.py downloads ffmpeg from this repo's mirror
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: deps-${{ hashFiles('packaging/deps.json') }}
+
+      - name: Tests + packaged app self-test
+        shell: pwsh
+        run: .\build.ps1 -NoInstaller

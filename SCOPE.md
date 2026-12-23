@@ -60,7 +60,9 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 - **Size target:** an installer of about **120–160 MB**. Without the Qt trimming it would be closer to 300 MB.
 - **Done when:** `build.ps1` produces `QuickCut-Setup-1.0.0.exe`, and it installs and runs on a clean Windows user account with no Python and no ffmpeg.
 
-## Phase 3: Versioning and releases
+## Phase 3: Versioning and releases ✅ *(set up 2026-12-23; the workflows first run on GitHub after this is pushed)*
+- *Result:* `tools/release.py` (bump / notes / check), `.github/workflows/ci.yml` and `release.yml`. The ffmpeg zip is mirrored as the `deps-ffmpeg-n9.1-55` pre-release in this repo.
+- *Note:* releases in a private repo can only be downloaded by people with repo access. Sharing them by link is decision 1 (Phase 4).
 - **Releasing:** bump the version, update the changelog, tag `v1.0.0`, then push.
 - **GitHub Actions:** on each tag, a `windows-latest` runner runs the tests, builds the installer, and attaches it to a **GitHub Release**. This fits in the free minutes for private repos.
 - You can still do a local build with `build.ps1` if CI isn't wanted.

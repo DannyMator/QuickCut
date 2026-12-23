@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build the QuickCut Windows installer: tests -> deps -> PyInstaller -> self-test -> Inno Setup.
+  Build the QuickCut Windows installer: deps -> tests -> PyInstaller -> self-test -> Inno Setup.
 
 .EXAMPLE
   .\build.ps1                 # full build, output in dist\
@@ -28,13 +28,18 @@ if (-not (Test-Path $py)) {
 $version = (& $py -c "import quickcut; print(quickcut.__version__)").Trim(); Check "reading version"
 Write-Host "QuickCut $version"
 
-if (-not $SkipTests) {
-    Step "Tests"
-    & $py -m pytest -q; Check "tests"
-}
-
 Step "Third-party files (ffmpeg, licenses)"
 & $py packaging\fetch_deps.py; Check "fetch_deps"
+
+if (-not $SkipTests) {
+    Step "Tests"
+    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+        # fresh machines / CI: test with the ffmpeg we're about to bundle
+        $env:Path = (Join-Path $PSScriptRoot "build\deps\ffmpeg") + ";$env:Path"
+        Write-Host "using bundled ffmpeg for tests"
+    }
+    & $py -m pytest -q; Check "tests"
+}
 
 Step "PyInstaller"
 & $py -m PyInstaller packaging\quickcut.spec --noconfirm --log-level WARN `

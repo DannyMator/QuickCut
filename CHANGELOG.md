@@ -21,6 +21,13 @@ All notable changes to QuickCut are listed here. Versions follow
 - `QuickCut.exe --self-test <report>` checks a packaged app (used by the build).
 - A log file at `%LOCALAPPDATA%\QuickCut\logs\quickcut.log`, and an error dialog for unexpected crashes that links to the log.
 
+### Development
+- `tools/release.py`: `bump` sets the version and dates the changelog; `notes` prints a version's notes; `check` compares a tag with the version.
+- GitHub Actions:
+  - **CI** runs the tests and the packaged-app self-test on every push to `main`.
+  - **Release** builds the installer and publishes a GitHub Release for each `v*.*.*` tag. It can also be started by hand as a dry run.
+- The pinned ffmpeg zip is mirrored in this repo's releases, so builds don't depend on BtbN keeping old builds.
+
 ### Changed
 - The preview cache and logs moved to `%LOCALAPPDATA%\QuickCut` (was a `cache/` folder next to the code).
 - Settings are stored as `QuickCut`. Your last-used folders are copied once from the old Clip Composer.

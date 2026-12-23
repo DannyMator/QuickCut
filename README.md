@@ -60,6 +60,34 @@ Silent install, for scripted setups:
 
 Third-party licenses ship with the app as `THIRD-PARTY-NOTICES.txt`, `licenses\` and `_internal\ffmpeg\LICENSE.txt`.
 
+## Releasing
+
+Versions follow SemVer (`MAJOR.MINOR.PATCH`). `quickcut/__init__.py` is the only place the version is set.
+
+1. Make sure `CHANGELOG.md` → `## [Unreleased]` describes the changes.
+2. Bump the version. This sets `__version__` and moves *Unreleased* under the new version with today's date:
+   ```powershell
+   .venv\Scripts\python tools\release.py bump 0.2.0
+   ```
+3. Commit, tag and push:
+   ```powershell
+   git commit -am "Release 0.2.0"
+   ```
+   ```powershell
+   git tag v0.2.0
+   ```
+   ```powershell
+   git push origin main v0.2.0
+   ```
+
+Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the version, then runs `build.ps1` (tests, packaging, self-test, installer) on a fresh Windows runner. Finally it publishes a GitHub Release named "QuickCut 0.2.0", with the installer, its `.sha256`, and that version's changelog section as the notes.
+
+- **Dry run:** start **Actions ▸ Release ▸ Run workflow** on a branch. The installer is attached to the run as an artifact and nothing is published.
+- **CI:** every push to `main` runs the tests and the packaged-app self-test (**Actions ▸ CI**).
+- **ffmpeg for builds:** it's downloaded from this repo's [`deps-ffmpeg-n9.1-55`](https://github.com/DannyMator/quickcut/releases/tag/deps-ffmpeg-n9.1-55) pre-release, a mirror of the pinned BtbN build. To change ffmpeg:
+  1. Upload the new zip as a new `deps-ffmpeg-…` pre-release.
+  2. Update `packaging/deps.json` (URL, SHA-256, mirror tag).
+
 ## Tests
 
 ```powershell
@@ -103,7 +131,8 @@ quickcut/        app package
   timeline.py    timeline widget
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
-tools/           dev scripts (make_icon.py)
+tools/           dev scripts (make_icon.py, release.py)
+.github/         CI and release workflows
 packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
 build.ps1        one-command installer build
 ```

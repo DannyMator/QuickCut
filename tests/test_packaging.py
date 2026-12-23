@@ -26,6 +26,30 @@ def test_installer_script_basics():
     assert '.qcut' in iss and '"%1"' in iss
 
 
+def test_deps_mirror_is_this_repo():
+    with open(os.path.join(PKG, "deps.json"), encoding="utf-8") as f:
+        mirror = json.load(f)["ffmpeg"]["mirror"]
+    assert mirror["repo"] == "DannyMator/quickcut" and mirror["tag"].startswith("deps-ffmpeg-")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
+def test_workflows_parse_and_use_build_script(name):
+    yaml = pytest.importorskip("yaml")
+    path = os.path.join(ROOT, ".github", "workflows", name)
+    with open(path, encoding="utf-8") as f:
+        wf = yaml.safe_load(f)
+    steps = [s for job in wf["jobs"].values() for s in job["steps"]]
+    runs = "\n".join(s.get("run", "") for s in steps)
+    assert ".\\build.ps1" in runs
+    assert all(s.get("shell") == "pwsh" for s in steps if "run" in s)
+    for script in ("build.ps1", "tools/release.py", "packaging/fetch_deps.py"):
+        assert os.path.exists(os.path.join(ROOT, script))
+    if name == "release.yml":
+        triggers = wf[True] if True in wf else wf["on"]       # YAML 1.1 reads "on" as True
+        assert triggers["push"]["tags"] == ["v*.*.*"]
+        assert "tools/release.py check" in runs and "gh release create" in runs
+
+
 def test_version_is_semver():
     from quickcut import __version__
     assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -32,10 +33,32 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def download(url: str, expected: str | None) -> str:
+def _from_mirror(mirror: dict, name: str) -> bool:
+    """Fetch an asset from our own GitHub release with the gh CLI (works for the private
+    repo locally when logged in, and in CI with GH_TOKEN). True if it worked."""
+    gh = shutil.which("gh")
+    if not gh:
+        return False
+    print(f"downloading {name} from {mirror['repo']} release {mirror['tag']}")
+    r = subprocess.run([gh, "release", "download", mirror["tag"], "--repo", mirror["repo"],
+                        "--pattern", name, "--dir", DOWNLOADS, "--clobber"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"  mirror failed: {r.stderr.strip()[-300:]}")
+    return r.returncode == 0
+
+
+def download(url: str, expected: str | None, mirror: dict | None = None) -> str:
     os.makedirs(DOWNLOADS, exist_ok=True)
-    path = os.path.join(DOWNLOADS, url.rsplit("/", 1)[-1])
-    if not (os.path.exists(path) and (expected is None or sha256(path) == expected)):
+    name = url.rsplit("/", 1)[-1]
+    path = os.path.join(DOWNLOADS, name)
+
+    def ok() -> bool:
+        return os.path.exists(path) and (expected is None or sha256(path) == expected)
+
+    if not ok() and mirror:
+        _from_mirror(mirror, name)
+    if not ok():
         print(f"downloading {url}")
         tmp = path + ".part"
         req = urllib.request.Request(url, headers={"User-Agent": "quickcut-build"})
@@ -52,7 +75,7 @@ def download(url: str, expected: str | None) -> str:
 
 
 def fetch_ffmpeg(spec: dict):
-    z = download(spec["url"], spec["sha256"])
+    z = download(spec["url"], spec["sha256"], spec.get("mirror"))
     out = os.path.join(DEPS, "ffmpeg")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)

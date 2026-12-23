@@ -1,26 +1,35 @@
-"""Timeline: one bar per clip (offset/trim), loop repeats, comp in/out and playhead."""
+"""Timeline: one track per clip (offset/trim/layer), outside playback, comp in/out, playhead.
+
+The visible range is `view0` (first frame) and `span` (frames across the track area). Only
+zooming, panning and fit() change it, so edits never rescale the timeline."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtCore import QPointF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QStyle, QStyleOptionButton, QWidget
 
-from .model import FPS
+from .model import FPS, HOLD_MODES, fmt_time
 
 LABEL_W = 170
+CHECK_PX = 14          # track checkbox size
+CHECK_W = 28           # clickable checkbox column, left of the clip name
 RULER_H = 26
 ROW_H = 28
 EDGE_PX = 7
 SNAP_PX = 7
+DRAG_PX = 4            # mouse travel before a press on a clip becomes a drag
+FIT_MARGIN = 0.02      # empty space on each side after fit(), as a share of the range
+MIN_SPAN = 10          # frames, when zoomed all the way in
+TICK_STEPS = [1, 2, 5, 10, 15] + [s * FPS for s in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600)]
 
 COL_BG = QColor(30, 30, 34)
 COL_ROW = QColor(40, 40, 46)
 COL_ROW_SEL = QColor(52, 58, 72)
 COL_BAR = QColor(56, 130, 200)
 COL_BAR_SEL = QColor(80, 160, 240)
-COL_LOOP = QColor(56, 130, 200, 90)
 COL_HIDDEN = QColor(90, 90, 90)
+COL_CUT = QColor(66, 66, 70)      # trimmed-away part of the source
 COL_PLAY = QColor(240, 70, 70)
 COL_COMP = QColor(255, 190, 40)
 
@@ -29,6 +38,8 @@ class Timeline(QWidget):
     seek = Signal(int)
     selected = Signal(str)
     edited = Signal(bool)  # finished
+    restacked = Signal()   # layer order changed (during a drag)
+    toggled = Signal(str)  # clip id: activate/deactivate
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -36,6 +47,9 @@ class Timeline(QWidget):
         self.playhead = 0
         self.selected_id = None
         self.drag = None
+        self.pan_x = None      # mouse x of the last middle-drag step
+        self.view0 = 0.0
+        self.span = FPS * 10.0
         self.setMouseTracking(True)
         self.setMinimumHeight(RULER_H + ROW_H * 3 + 6)
 
@@ -52,19 +66,59 @@ class Timeline(QWidget):
     def rows(self):
         return list(reversed(self.project.clips))  # top layer first
 
-    def total(self) -> int:
-        p = self.project
-        ends = [c.end() for c in p.clips] + [p.comp_out, FPS * 5]
-        return int(max(ends) * 1.06) + FPS
+    def row_y(self, clip_id: str) -> int:
+        """Vertical centre of a clip's track."""
+        i = next((i for i, c in enumerate(self.rows()) if c.id == clip_id), 0)
+        return RULER_H + i * ROW_H + ROW_H // 2
+
+    def track_w(self) -> int:
+        return max(50, self.width() - LABEL_W)
 
     def pps(self) -> float:
-        return max(1e-3, (self.width() - LABEL_W - 12) / self.total())
+        """Pixels per frame."""
+        return self.track_w() / self.span
 
     def fx(self, f: float) -> float:
-        return LABEL_W + f * self.pps()
+        return LABEL_W + (f - self.view0) * self.pps()
 
     def xf(self, x: float) -> int:
-        return round((x - LABEL_W) / self.pps())
+        return round(self.view0 + (x - LABEL_W) / self.pps())
+
+    # ---- view: zoom, pan, fit -------------------------------------------
+    def _set_view(self, view0: float, span: float):
+        self.span = span
+        self.view0 = max(view0, -FIT_MARGIN * span)
+        self.update()
+
+    def max_span(self) -> float:
+        p = self.project
+        return 3.0 * max([c.end() for c in p.clips] + [p.comp_out, FPS * 5])
+
+    def fit(self):
+        """Show exactly the composition range, plus a small margin."""
+        p = self.project
+        length = max(MIN_SPAN, p.comp_out - p.comp_in)
+        self._set_view(p.comp_in - length * FIT_MARGIN, length * (1 + 2 * FIT_MARGIN))
+
+    def zoom(self, factor: float, x: float):
+        """Zoom in (factor > 1) or out, keeping the frame under x in place."""
+        limit = max(self.max_span(), self.span)   # never jump inwards when zooming out
+        span = min(max(self.span / factor, MIN_SPAN), limit)
+        share = (max(x, LABEL_W) - LABEL_W) / self.track_w()
+        self._set_view(self.view0 + share * (self.span - span), span)
+
+    def pan(self, dx: float):
+        """Move the content by dx pixels."""
+        last = max(self.view0, self.max_span() - self.span)
+        self._set_view(min(self.view0 - dx / self.pps(), last), self.span)
+
+    def in_view(self, f: int) -> bool:
+        return self.view0 <= f <= self.view0 + self.span
+
+    def reveal(self, f: int):
+        """Page the view so frame f is visible."""
+        if not self.in_view(f):
+            self._set_view(f - self.span * FIT_MARGIN, self.span)
 
     # ---- painting -------------------------------------------------------
     def paintEvent(self, _):
@@ -79,68 +133,80 @@ class Timeline(QWidget):
         font.setPointSizeF(8.5)
         p.setFont(font)
 
-        # ruler ticks
-        pps = self.pps()
-        step = 1
-        while step * FPS * pps < 55:
-            step = {1: 2, 2: 5, 5: 10, 10: 15, 15: 30}.get(step, step * 2)
-        p.setPen(QColor(150, 150, 160))
-        s = 0
-        while self.fx(s * FPS) < W:
-            x = self.fx(s * FPS)
-            p.drawLine(int(x), RULER_H - 8, int(x), RULER_H)
-            p.drawText(int(x) + 3, RULER_H - 10, f"{s}s")
-            s += step
-        p.drawLine(LABEL_W, RULER_H, W, RULER_H)
-
-        # rows
+        # rows and names; everything after this is clipped to the track area
         for i, c in enumerate(self.rows()):
             y = RULER_H + i * ROW_H
             sel = c.id == self.selected_id
             p.fillRect(0, y + 1, W, ROW_H - 2, COL_ROW_SEL if sel else COL_ROW)
             p.setPen(QColor(220, 220, 220) if c.visible else COL_HIDDEN)
-            p.drawText(QRectF(8, y, LABEL_W - 12, ROW_H), Qt.AlignVCenter | Qt.AlignLeft,
-                       p.fontMetrics().elidedText(c.name, Qt.ElideMiddle, LABEL_W - 14))
+            name_w = LABEL_W - CHECK_W - 6
+            p.drawText(QRectF(CHECK_W, y, name_w, ROW_H), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(c.name, Qt.ElideMiddle, name_w))
+            opt = QStyleOptionButton()
+            opt.initFrom(self)
+            opt.rect = QRect(8, y + (ROW_H - CHECK_PX) // 2, CHECK_PX, CHECK_PX)
+            opt.state = QStyle.State_Enabled | (QStyle.State_On if c.visible else QStyle.State_Off)
+            self.style().drawPrimitive(QStyle.PE_IndicatorCheckBox, opt, p, self)
+        p.setClipRect(LABEL_W, 0, W - LABEL_W, H)
+
+        # ruler ticks
+        pps = self.pps()
+        step = next((s for s in TICK_STEPS if s * pps >= 65), None)
+        if step is None:
+            step = TICK_STEPS[-1]
+            while step * pps < 65:
+                step *= 2
+        p.setPen(QColor(150, 150, 160))
+        f = max(0, int(self.view0 // step) * step)
+        while self.fx(f) < W:
+            x = int(self.fx(f))
+            p.drawLine(x, RULER_H - 8, x, RULER_H)
+            p.drawText(x + 3, RULER_H - 10, f"{f // FPS}s" if step >= FPS else fmt_time(f))
+            f += step
+        p.drawLine(LABEL_W, RULER_H, W, RULER_H)
+
+        # clips
+        for i, c in enumerate(self.rows()):
+            y = RULER_H + i * ROW_H
+            sel = c.id == self.selected_id
             base = COL_HIDDEN if not c.visible else COL_BAR_SEL if sel else COL_BAR
+            x0, x1 = self.fx(c.start), self.fx(c.end())
+            # full source length behind a cut clip
+            if c.is_cut:
+                gx0 = self.fx(max(0, c.start - c.trim_in))
+                gx1 = self.fx(c.start - c.trim_in + c.src_frames)
+                p.fillRect(QRectF(gx0, y + 4, gx1 - gx0, ROW_H - 8), COL_CUT)
             # loop repeats
-            if c.loop:
-                f = c.end()
-                limit = max(proj.comp_out, c.end())
+            if c.loops:
                 loop_col = QColor(base)
                 loop_col.setAlpha(80)
+                f = c.end() + max(0, int(self.view0 - c.end()) // c.length) * c.length
+                limit = min(proj.comp_out, self.view0 + self.span)
                 while f < limit:
-                    x0, x1 = self.fx(f), self.fx(min(f + c.length, limit))
-                    p.fillRect(QRectF(x0, y + 6, x1 - x0, ROW_H - 12), loop_col)
+                    a, b = self.fx(f), self.fx(min(f + c.length, proj.comp_out))
+                    p.fillRect(QRectF(a, y + 6, b - a, ROW_H - 12), loop_col)
                     p.setPen(QColor(0, 0, 0, 120))
-                    p.drawLine(int(x0), y + 6, int(x0), y + ROW_H - 7)
+                    p.drawLine(int(a), y + 6, int(a), y + ROW_H - 7)
                     f += c.length
             # held-frame strips before/after playback
-            if c.outside in ("hold", "hold_dim"):
-                hold_col = QColor(base)
-                hold_col.setAlpha(110 if c.outside == "hold" else 55)
-                spans = [(0, c.start)]
-                if not c.loop:
-                    spans.append((c.end(), max(proj.comp_out, c.end())))
-                for a, b in spans:
-                    if b > a:
-                        p.fillRect(QRectF(self.fx(a), y + 10, self.fx(b) - self.fx(a),
-                                          ROW_H - 20), hold_col)
+            for mode, a, b in ((c.before, 0, c.start), (c.after, c.end(), proj.comp_out)):
+                if mode in HOLD_MODES and b > a:
+                    hold_col = QColor(base)
+                    hold_col.setAlpha(170 if mode == "hold" else 85)
+                    p.fillRect(QRectF(self.fx(a), y + 10, self.fx(b) - self.fx(a),
+                                      ROW_H - 20), hold_col)
             # main bar
-            x0, x1 = self.fx(c.start), self.fx(c.end())
             bar = QRectF(x0, y + 4, max(2, x1 - x0), ROW_H - 8)
             p.fillRect(bar, base)
-            # source extent ghost (shows how much can be trimmed back in)
-            p.setPen(QPen(QColor(255, 255, 255, 35), 1, Qt.DotLine))
-            gx0 = self.fx(c.start - c.trim_in)
-            gx1 = self.fx(c.start + (c.src_frames - c.trim_in))
-            p.drawLine(int(gx0), y + ROW_H - 4, int(gx1), y + ROW_H - 4)
             # grips
             p.fillRect(QRectF(x0, y + 4, 3, ROW_H - 8), QColor(255, 255, 255, 120))
             p.fillRect(QRectF(x1 - 3, y + 4, 3, ROW_H - 8), QColor(255, 255, 255, 120))
             p.setPen(QColor(255, 255, 255))
-            label = f"{c.length / FPS:.2f}s" + ("  ⟳" if c.loop else "")
+            label = f"{c.length / FPS:.2f}s" + ("  ⟳" if c.loops else "")
             if x1 - x0 > 50:
-                p.drawText(bar.adjusted(6, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, label)
+                # keep the label on screen while the bar's start is scrolled off
+                p.drawText(bar.adjusted(max(0, LABEL_W - x0) + 6, 0, -4, 0),
+                           Qt.AlignVCenter | Qt.AlignLeft, label)
 
         # comp range shading + markers
         top = RULER_H
@@ -168,14 +234,20 @@ class Timeline(QWidget):
     def _hit(self, pos):
         x, y = pos.x(), pos.y()
         if y < RULER_H:
+            if x < LABEL_W - 6:
+                return None, None
             for kind, f in (("in", self.project.comp_in), ("out", self.project.comp_out)):
                 if abs(x - self.fx(f)) <= 6:
                     return kind, None
             return "seek", None
         row = int((y - RULER_H) // ROW_H)
         rows = self.rows()
-        if not (0 <= row < len(rows)) or x < LABEL_W:
-            return ("select", rows[row]) if 0 <= row < len(rows) else (None, None)
+        if not 0 <= row < len(rows):
+            return None, None
+        if x < CHECK_W:
+            return "check", rows[row]
+        if x < LABEL_W:
+            return "layer", rows[row]
         c = rows[row]
         x0, x1 = self.fx(c.start), self.fx(c.end())
         if abs(x - x0) <= EDGE_PX:
@@ -195,35 +267,89 @@ class Timeline(QWidget):
         best = min(targets, key=lambda t: abs(t - f))
         return best if abs(best - f) <= tol else f
 
+    def wheelEvent(self, e):
+        d = e.angleDelta()
+        mods = e.modifiers()
+        if not self.project or (e.position().x() < LABEL_W
+                                and not mods & (Qt.ControlModifier | Qt.ShiftModifier)):
+            e.ignore()   # over the names: let the scroll area scroll the tracks
+            return
+        if mods & Qt.ShiftModifier or abs(d.x()) > abs(d.y()):
+            self.pan((d.x() or d.y()) / 120 * 60)
+        elif d.y():
+            self.zoom(1.15 ** (d.y() / 120), e.position().x())
+        e.accept()
+
+    def _drag_layer(self, c, y: float):
+        """Give clip c the track under the mouse."""
+        clips = self.project.clips
+        row = min(max(0, int((y - RULER_H) // ROW_H)), len(clips) - 1)
+        i = len(clips) - 1 - row          # rows show the top layer first
+        if clips.index(c) != i:
+            clips.remove(c)
+            clips.insert(i, c)
+            self.restacked.emit()
+            return True
+        return False
+
     def mousePressEvent(self, e):
+        if e.button() == Qt.MiddleButton and self.project:
+            self.pan_x = e.position().x()
+            self.setCursor(Qt.ClosedHandCursor)
+            return
         if e.button() != Qt.LeftButton or not self.project:
             return
         kind, c = self._hit(e.position())
+        if kind == "check":
+            self.toggled.emit(c.id)
+            return
         if c is not None:
             self.selected_id = c.id
             self.selected.emit(c.id)
         if kind == "seek":
             self.seek.emit(max(0, self.xf(e.position().x())))
-        if kind in ("seek", "in", "out", "move", "trim_in", "trim_out"):
-            self.drag = {"kind": kind, "clip": c, "f0": self.xf(e.position().x()),
+        if kind in ("seek", "in", "out", "move", "layer", "trim_in", "trim_out"):
+            self.drag = {"kind": kind, "clip": c, "pos": e.position(),
+                         "started": c is None, "f0": self.xf(e.position().x()),
                          "start": c.start if c else 0, "tin": c.trim_in if c else 0,
                          "tout": c.trim_out if c else 0, "moved": False}
         self.update()
 
     def mouseMoveEvent(self, e):
+        if self.pan_x is not None:
+            self.pan(e.position().x() - self.pan_x)
+            self.pan_x = e.position().x()
+            return
         if not self.drag:
             kind, _ = self._hit(e.position())
             self.setCursor({"trim_in": Qt.SizeHorCursor, "trim_out": Qt.SizeHorCursor,
                             "in": Qt.SizeHorCursor, "out": Qt.SizeHorCursor,
-                            "move": Qt.OpenHandCursor}.get(kind, Qt.ArrowCursor))
+                            "move": Qt.OpenHandCursor,
+                            "layer": Qt.OpenHandCursor}.get(kind, Qt.ArrowCursor))
             return
         d, p = self.drag, self.project
         f = self.xf(e.position().x())
         df = f - d["f0"]
         c = d["clip"]
+        if not d["started"]:
+            by = e.position() - d["pos"]
+            if max(abs(by.x()), abs(by.y())) < DRAG_PX:
+                return
+            d["started"] = True
+            # a bar drag is either timing or layering, decided by its first direction
+            if abs(by.y()) > abs(by.x()):
+                d["kind"] = "layer"
+            if d["kind"] == "layer":
+                self.setCursor(Qt.SizeVerCursor)
         free = bool(e.modifiers() & Qt.AltModifier)
         if d["kind"] == "seek":
             self.seek.emit(max(0, f))
+            return
+        if d["kind"] == "layer":
+            if self._drag_layer(c, e.position().y()):
+                d["moved"] = True
+                self.edited.emit(False)
+                self.update()
             return
         if d["kind"] == "in":
             p.comp_in = min(max(0, f if free else self._snap(f)), p.comp_out - 1)
@@ -257,6 +383,12 @@ class Timeline(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MiddleButton:
+            self.pan_x = None
+            self.unsetCursor()
+            return
+        if e.button() != Qt.LeftButton:
+            return
         if self.drag and self.drag["moved"]:
             self.edited.emit(True)
         self.drag = None

@@ -43,7 +43,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "assoc"; Description: "Open .qcut project files with QuickCut"; GroupDescription: "File types:"
 
 [InstallDelete]

@@ -372,6 +372,11 @@ class CanvasView(QGraphicsView):
         if sel in self.items_by_id:
             self.items_by_id[sel].setSelected(True)
 
+    def restack(self):
+        """Match item stacking to the project's layer order."""
+        for z, c in enumerate(self.project.clips):
+            self.items_by_id[c.id].setZValue(z)
+
     def update_scene_rect(self):
         W, H = self.project.width, self.project.height
         m = max(W, H)

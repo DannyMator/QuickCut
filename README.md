@@ -111,19 +111,22 @@ Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the ve
 
 | Action | How |
 |---|---|
-| Add clips | **Add Clips…** (Ctrl+I). MP4 and GIF work; GIFs start with Loop turned on. |
+| Add clips | **Add Clips…** (Ctrl+I). MP4 and GIF work; GIFs start set to loop. |
 | Move | Drag the clip. Clips snap to canvas edges, the canvas centre and other clips (**Alt** = no snap). |
 | Resize | Drag a **blue corner**. Aspect ratio is locked; **Shift** = free. |
 | Mask / crop | Drag an **orange edge**. |
 | Move image inside mask | **Ctrl**+drag the clip. |
 | Scale image inside mask | **Ctrl**+drag a corner (corners turn orange while Ctrl is held). |
-| Timing | On the timeline, drag a bar to change when the clip starts, or drag its ends to trim it. The Clip panel has Loop and **Outside playback** (Hidden / Hold / Hold dimmed). |
+| Timing | On the timeline, drag a bar to change when the clip starts, or drag its ends to trim it. The grey part of a bar is what was trimmed away. **Outside playback** in the Clip panel sets what shows **Before** (Hidden / Hold / Hold dimmed) and **After** (the same, or Loop until comp end). |
 | Composition range | Yellow markers on the ruler, or **I** / **O** at the playhead. |
-| Layers | The list on the left shows the top layer first. Drag items or use ▲/▼ to reorder; the checkbox hides a clip. |
-| Export | **Export MP4…** (Ctrl+E). H.264, CRF 18, 30 fps. |
+| Layers | The top track is the top layer. Drag a bar or a clip name up/down to reorder; the checkbox in front of the name turns the track on or off. |
+| Timeline view | Wheel zooms at the mouse, **Shift**+wheel or middle-drag pans, **F** with the mouse over the timeline fits the composition range. Over the clip names, the wheel scrolls the tracks. |
+| Export | **Export** button on the right above the timeline, or Ctrl+E. H.264, CRF 18, 30 fps. |
 
 More keys: Space play/pause · ←/→ step one frame (Shift = 10) · Home go to comp in · Del remove ·
 Ctrl+D duplicate · Ctrl+Z / Ctrl+Y undo/redo · F fit view · wheel zoom · middle-drag pan · Ctrl+S save.
+
+The full list is in the app under **Help ▸ Keyboard & Mouse Shortcuts** (F1).
 
 ## Layout
 

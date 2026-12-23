@@ -5,6 +5,21 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Timeline zoom and pan: scroll to zoom at the mouse, Shift+scroll or middle-drag to pan. F with the mouse over the timeline fits the composition range.
+- Export button at the right end of the playback controls.
+- Drag a clip, or its name, up or down on the timeline to change its layer.
+- A checkbox in front of each clip name on the timeline turns the track on or off.
+- **Help ▸ Keyboard & Mouse Shortcuts** (F1) lists every shortcut by area. It replaces the help text at the end of the properties panel.
+- A trimmed clip shows its full source length in grey behind the bar.
+
+### Changed
+- Outside playback now has separate Before and After settings, and "Loop until comp end" is one of the After options. Existing projects look the same. Projects saved with this version don't open in 0.3.0 or older.
+- Moving the composition out marker or editing clips no longer rescales the timeline.
+- The Clips panel lists clips in the order they were added and no longer controls layers or visibility.
+- The toolbar row is gone; its commands are in the menus.
+- The installer's "Create a desktop shortcut" option is now ticked by default. Upgrades keep whatever was chosen at the last install.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

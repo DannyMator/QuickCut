@@ -70,7 +70,7 @@ def self_test(report: str) -> int:
             m = probe(clip)
             p = Project(width=64, height=48, comp_auto=False, comp_out=20, clips=[
                 Clip(path=clip, src_w=m["w"], src_h=m["h"], src_frames=m["frames"],
-                     w=64, h=48, trim_out=m["frames"], loop=True)])
+                     w=64, h=48, trim_out=m["frames"], after="loop")])
             args, script, _ = build_command(p, out)
             subprocess.run(args, check=True, capture_output=True, creationflags=NO_WINDOW)
             os.remove(script)

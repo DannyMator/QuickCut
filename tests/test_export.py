@@ -25,7 +25,7 @@ class TestOccurrences:
         assert list(occurrences(clip(start=200), 0, 100)) == []
 
     def test_loop_covers_whole_range_without_gaps(self):
-        segs = list(occurrences(clip(loop=True), 0, 172))
+        segs = list(occurrences(clip(after="loop"), 0, 172))
         assert [s[2] for s in segs] == [0, 43, 86, 129]
         assert sum(s[1] for s in segs) == 172
         # each pass starts where the previous ended
@@ -33,7 +33,7 @@ class TestOccurrences:
             assert off + ln == nxt
 
     def test_loop_starting_mid_comp_in(self):
-        segs = list(occurrences(clip(loop=True), 50, 100))
+        segs = list(occurrences(clip(after="loop"), 50, 100))
         assert segs[0] == (7, 36, 0)          # 50 = 43 + 7
         assert sum(s[1] for s in segs) == 50
 
@@ -43,16 +43,16 @@ class TestHolds:
         assert list(holds(clip(start=10), 0, 100)) == []
 
     def test_before_and_after(self):
-        c = clip(start=10, outside="hold")
-        assert list(holds(c, 0, 100)) == [(0, 10, 0), (42, 47, 53)]
+        c = clip(start=10, before="hold", after="hold")
+        assert list(holds(c, 0, 100)) == [(0, 10, 0, False), (42, 47, 53, False)]
 
     def test_loop_has_no_after_hold(self):
-        c = clip(start=10, loop=True, outside="hold_dim")
-        assert list(holds(c, 0, 100)) == [(0, 10, 0)]
+        c = clip(start=10, before="hold_dim", after="loop")
+        assert list(holds(c, 0, 100)) == [(0, 10, 0, True)]
 
     def test_respects_comp_in(self):
-        c = clip(start=30, outside="hold")
-        assert list(holds(c, 20, 100))[0] == (0, 10, 0)
+        c = clip(start=30, before="hold", after="hold")
+        assert list(holds(c, 20, 100))[0] == (0, 10, 0, False)
 
 
 class TestBuildCommand:
@@ -64,7 +64,7 @@ class TestBuildCommand:
         return args, graph, total
 
     def test_frame_count_and_inputs(self):
-        p = Project(comp_auto=False, comp_out=172, clips=[clip(loop=True)])
+        p = Project(comp_auto=False, comp_out=172, clips=[clip(after="loop")])
         args, graph, total = self.build(p)
         assert total == 172
         assert args.count("-i") == 4
@@ -72,14 +72,14 @@ class TestBuildCommand:
 
     def test_offsets_are_whole_frames(self):
         """Regression: float second offsets were truncated a frame early -> black seam."""
-        p = Project(comp_auto=False, comp_out=172, clips=[clip(loop=True)])
+        p = Project(comp_auto=False, comp_out=172, clips=[clip(after="loop")])
         _, graph, _ = self.build(p)
         offsets = [int(m) for m in re.findall(r"setpts=N\+(\d+)\[", graph)]
         assert offsets == [0, 43, 86, 129]
         assert "/TB" not in graph
 
     def test_segments_padded_to_exact_length(self):
-        p = Project(comp_auto=False, comp_out=50, clips=[clip(loop=True)])
+        p = Project(comp_auto=False, comp_out=50, clips=[clip(after="loop")])
         _, graph, _ = self.build(p)
         assert "tpad=stop_mode=clone" in graph
         assert "trim=end_frame=43" in graph and "trim=end_frame=7" in graph
@@ -100,6 +100,6 @@ class TestBuildCommand:
 
     def test_dim_hold_darkens(self):
         p = Project(comp_auto=False, comp_out=100,
-                    clips=[clip(start=10, outside="hold_dim")])
+                    clips=[clip(start=10, before="hold_dim", after="hold_dim")])
         _, graph, _ = self.build(p)
         assert graph.count("colorchannelmixer=rr=0.5") == 2

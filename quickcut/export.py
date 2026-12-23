@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from .media import ffmpeg_path
-from .model import DIM_FACTOR, FPS, Clip, Project
+from .model import DIM_FACTOR, FPS, HOLD_MODES, Clip, Project
 
 
 def _even(v: float) -> int:
@@ -15,7 +15,7 @@ def _even(v: float) -> int:
 def occurrences(c: Clip, comp_in: int, comp_out: int):
     """Yield (src_start, length, out_offset) segments of clip c inside the comp range."""
     d = c.length
-    k = 0 if not c.loop else max(0, (comp_in - c.start) // d)
+    k = 0 if not c.loops else max(0, (comp_in - c.start) // d)
     while True:
         occ = c.start + k * d
         if occ >= comp_out:
@@ -23,22 +23,17 @@ def occurrences(c: Clip, comp_in: int, comp_out: int):
         a, b = max(occ, comp_in), min(occ + d, comp_out)
         if b > a:
             yield c.trim_in + (a - occ), b - a, a - comp_in
-        if not c.loop:
+        if not c.loops:
             break
         k += 1
 
 
 def holds(c: Clip, comp_in: int, comp_out: int):
-    """Yield (src_frame, length, out_offset) for held-frame spans inside the comp range."""
-    if c.outside not in ("hold", "hold_dim"):
-        return
-    spans = [(c.trim_in, comp_in, min(c.start, comp_out))]
-    if not c.loop:
-        spans.append((c.trim_out - 1, max(c.end(), comp_in), comp_out))
-    for src, a, b in spans:
-        a = max(a, comp_in)
-        if b > a:
-            yield src, b - a, a - comp_in
+    """Yield (src_frame, length, out_offset, dimmed) for held spans inside the comp range."""
+    for mode, src, a, b in ((c.before, c.trim_in, comp_in, min(c.start, comp_out)),
+                            (c.after, c.trim_out - 1, max(c.end(), comp_in), comp_out)):
+        if mode in HOLD_MODES and b > a:
+            yield src, b - a, a - comp_in, mode == "hold_dim"
 
 
 def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], str, int]:
@@ -63,11 +58,11 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
             segments.append((["-ss", f"{src_a / FPS:.6f}", "-t", f"{(length + 2) / FPS:.6f}"],
                              f"fps={FPS},format=rgb24,tpad=stop_mode=clone:stop=3,"
                              f"trim=end_frame={length},{look}", off))
-        dim = (f",colorchannelmixer=rr={1 - DIM_FACTOR}:gg={1 - DIM_FACTOR}:bb={1 - DIM_FACTOR}"
-               if c.outside == "hold_dim" else "")
-        for src, length, off in holds(c, p.comp_in, p.comp_out):
+        for src, length, off, dimmed in holds(c, p.comp_in, p.comp_out):
             # grab one frame (seek half a frame early so the last frame is never missed)
             # and repeat it for the held span
+            k = 1 - DIM_FACTOR
+            dim = f",colorchannelmixer=rr={k}:gg={k}:bb={k}" if dimmed else ""
             ss = max(0.0, (src - 0.5) / FPS)
             segments.append((["-ss", f"{ss:.6f}", "-t", f"{3 / FPS:.6f}"],
                              f"fps={FPS},format=rgb24,trim=end_frame=1,"

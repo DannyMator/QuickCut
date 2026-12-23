@@ -152,20 +152,21 @@ def test_outside_playback_dropdown_and_undo(window):
     window.set_time(10)
     item = window.canvas.items_by_id[c.id]
     assert not item.active
-    window.cmb_outside.setCurrentIndex(window.cmb_outside.findData("hold_dim"))
+    window.cmb_before.setCurrentIndex(window.cmb_before.findData("hold_dim"))
+    window.cmb_after.setCurrentIndex(window.cmb_after.findData("loop"))
     window.set_time(10)
-    assert c.outside == "hold_dim" and item.active and item.dim
+    assert (c.before, c.after) == ("hold_dim", "loop") and item.active and item.dim
     window.commit()
     window.undo()
-    assert window.project.clips[0].outside == "hidden"
+    assert window.project.clips[0].before == "hidden"
     window.redo()
-    assert window.project.clips[0].outside == "hold_dim"
+    assert window.project.clips[0].before == "hold_dim"
 
 
 def test_save_as_uses_qcut_and_reopens(window, tmp_path, monkeypatch):
     from quickcut.model import Project
     c = window.project.clips[0]
-    c.loop = True
+    c.after = "loop"
     window.edited(True)
     target = tmp_path / "Meu projeto [final]"            # no extension typed
     monkeypatch.setattr(QFileDialog, "getSaveFileName",
@@ -178,7 +179,7 @@ def test_save_as_uses_qcut_and_reopens(window, tmp_path, monkeypatch):
     # reopening by path (what double-click / Open Recent do)
     window.new_project()
     assert window.open_project(saved, ask_save=False)
-    assert window.project.clips[0].loop
+    assert window.project.clips[0].loops
 
 
 def test_opens_old_json_projects(window, tmp_path):

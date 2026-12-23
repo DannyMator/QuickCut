@@ -26,8 +26,8 @@ class Clip:
     trim_in: int = 0           # source frame (inclusive)
     trim_out: int = 0          # source frame (exclusive)
     start: int = 0             # composition frame where trim_in plays
-    loop: bool = False
-    outside: str = "hidden"    # before/after playback: hidden | hold | hold_dim
+    before: str = "hidden"     # shown before playback, see BEFORE_MODES
+    after: str = "hidden"      # shown after playback, see AFTER_MODES
     visible: bool = True
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
@@ -44,6 +44,15 @@ class Clip:
         return max(1, self.src_h - self.crop_t - self.crop_b)
 
     @property
+    def loops(self) -> bool:
+        return self.after == "loop"
+
+    @property
+    def is_cut(self) -> bool:
+        """True when only part of the source plays."""
+        return self.trim_in > 0 or self.trim_out < self.src_frames
+
+    @property
     def length(self) -> int:
         return max(1, self.trim_out - self.trim_in)
 
@@ -57,7 +66,7 @@ class Clip:
             return None
         lt = t - self.start
         if lt >= self.length:
-            if not self.loop:
+            if not self.loops:
                 return None
             lt %= self.length
         return self.trim_in + lt
@@ -70,18 +79,33 @@ class Clip:
         f = self.source_frame_at(t)
         if f is not None:
             return f, "play"
-        if self.outside not in OUTSIDE_MODES or self.outside == "hidden":
-            return None
-        held = self.trim_in if t < self.start else self.trim_out - 1
-        return held, self.outside
+        held, mode = ((self.trim_in, self.before) if t < self.start
+                      else (self.trim_out - 1, self.after))
+        return (held, mode) if mode in HOLD_MODES else None
+
+    @staticmethod
+    def from_dict(d: dict) -> "Clip":
+        d = dict(d)
+        # up to 0.3.0: one "outside" mode for both sides, plus a separate loop switch
+        outside, loop = d.pop("outside", "hidden"), d.pop("loop", False)
+        d.setdefault("before", outside)
+        d.setdefault("after", "loop" if loop else outside)
+        return Clip(**{k: v for k, v in d.items() if k in Clip.__dataclass_fields__})
 
 
-# value -> label for the "Outside playback" dropdown
-OUTSIDE_MODES = {
+# value -> label for the "Outside playback" dropdowns
+BEFORE_MODES = {
     "hidden": "Hidden",
-    "hold": "Hold first/last frame",
-    "hold_dim": "Hold frame, dimmed",
+    "hold": "Hold first frame",
+    "hold_dim": "Hold first frame, dimmed",
 }
+AFTER_MODES = {
+    "hidden": "Hidden",
+    "hold": "Hold last frame",
+    "hold_dim": "Hold last frame, dimmed",
+    "loop": "Loop until comp end",
+}
+HOLD_MODES = ("hold", "hold_dim")
 DIM_FACTOR = 0.5   # "dimmed" = 50% black over the frame
 
 
@@ -93,6 +117,28 @@ class Project:
     comp_out: int = FPS * 10   # exclusive
     comp_auto: bool = True     # comp_out follows the longest clip
     clips: list[Clip] = field(default_factory=list)  # bottom -> top
+    added: list[str] = field(default_factory=list)   # clip ids in the order they were added
+
+    def __post_init__(self):
+        self._sync_added()
+
+    def _sync_added(self):
+        ids = [c.id for c in self.clips]
+        self.added = [i for i in self.added if i in ids]
+        self.added += [i for i in ids if i not in self.added]
+
+    def add_clip(self, c: Clip, index: int | None = None):
+        """Add a clip on top, or at a layer index."""
+        self.clips.insert(len(self.clips) if index is None else index, c)
+        self._sync_added()
+
+    def remove_clip(self, c: Clip):
+        self.clips.remove(c)
+        self._sync_added()
+
+    def clips_by_added(self) -> list[Clip]:
+        self._sync_added()
+        return sorted(self.clips, key=lambda c: self.added.index(c.id))
 
     def auto_out(self) -> int:
         ends = [c.end() for c in self.clips if c.visible]
@@ -130,7 +176,7 @@ class Project:
                 cand = os.path.normpath(os.path.join(base_dir, rel))
                 if os.path.exists(cand):
                     c["path"] = cand
-            clips.append(Clip(**c))
+            clips.append(Clip.from_dict(c))
         known = {k: v for k, v in d.items() if k in Project.__dataclass_fields__}
         return Project(clips=clips, **known)
 

@@ -34,7 +34,7 @@ def test_probe(media):
 def test_looped_gif_has_no_black_frames(media, render):
     """Regression: a frame went missing at loop seams, leaving a black flash."""
     p = Project(width=400, height=240, comp_auto=False, comp_out=172,
-                clips=[gif_clip(media, loop=True, x=100, y=60)])
+                clips=[gif_clip(media, after="loop", x=100, y=60)])
     out, total = render(p)
     assert frame_count(out) == total == 172
     luma = region_luma(out, 200, 120, 100, 60)
@@ -56,7 +56,7 @@ def test_hold_and_dimmed_hold(media, render):
     def project(mode):
         return Project(width=320, height=240, comp_auto=False, comp_out=60,
                        clips=[mp4_clip(media, trim_in=10, trim_out=40, start=15,
-                                       outside=mode)])
+                                       before=mode, after=mode)])
     held, _ = render(project("hold"), "hold.mp4")
     dimmed, _ = render(project("hold_dim"), "dim.mp4")
     a = region_luma(held, 320, 240, 0, 0)
@@ -85,7 +85,7 @@ def test_crop_and_position(media, render):
 def test_layer_order(media, render):
     """Later clips in the list draw on top."""
     bottom = mp4_clip(media, x=0, y=0)
-    top = gif_clip(media, x=0, y=0, w=320, h=240, loop=True)
+    top = gif_clip(media, x=0, y=0, w=320, h=240, after="loop")
     p = Project(width=320, height=240, comp_auto=False, comp_out=5, clips=[bottom, top])
     out_a, _ = render(p, "a.mp4")
     p.clips = [top, bottom]

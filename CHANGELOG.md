@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Added
 - Projects save as **`.qcut`** files. Older `.json` projects still open, and Save As offers to convert them.
 - **File ▸ Open Recent** (up to 10 projects). Missing files are greyed out and removed from the list if opening fails.

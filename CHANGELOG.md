@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 - Timeline zoom and pan: scroll to zoom at the mouse, Shift+scroll or middle-drag to pan. F with the mouse over the timeline fits the composition range.
 - Export button at the right end of the playback controls.

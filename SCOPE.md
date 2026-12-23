@@ -44,7 +44,9 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 - **Robustness:** a log file in `%LOCALAPPDATA%\QuickCut\logs`, and a crash dialog that shows where the log is. All file and process paths are checked for Unicode and spaces, since your folders have accents and brackets.
 - **Branding:** an app icon (`.ico`), an About dialog (version, ffmpeg version, licenses), and a window title that says QuickCut.
 
-## Phase 2: Packaging
+## Phase 2: Packaging ✅ *(done 2026-12-23: 65.7 MB installer; tested install, `.qcut` double-click, upgrade, uninstall)*
+- *Result:* ffmpeg is the BtbN 9.1 GPL **shared** build (188 MB unpacked, versus 440 MB for the static "full" build). Qt is trimmed to Core/Gui/Widgets. The app folder is 248 MB and the installer 65.7 MB.
+- *Note for Phase 3:* BtbN deletes dated builds after a few weeks. CI should mirror the pinned zip as an asset in our own repo and download it from there.
 - **PyInstaller spec:**
   - Builds as one folder, not a single exe, so it starts faster and causes fewer antivirus false positives.
   - Includes `ffmpeg.exe` and `ffprobe.exe` (pinned to a known version).

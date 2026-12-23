@@ -13,6 +13,12 @@ All notable changes to QuickCut are listed here. Versions follow
 - **Tools ▸ Clear Preview Cache…** and **Preview Cache Limit…** (default 2 GB). The least recently used previews are pruned at startup.
 - **Help ▸ About** shows the version, the ffmpeg version and path, the Qt version, the data folder and license notes.
 - An app icon (window, taskbar, About). `tools/make_icon.py` regenerates it.
+- **A Windows installer** (`build.ps1` → `dist\QuickCut-Setup-<version>.exe`, about 65 MB):
+  - Installs per user with no admin prompt, adds a Start menu entry and an optional desktop shortcut, and registers `.qcut` files.
+  - Upgrades in place, and the uninstaller removes the preview cache.
+- **ffmpeg 9.1 is bundled** (BtbN GPL shared build, pinned with a SHA-256), so no separate ffmpeg install is needed.
+- Third-party license notices for FFmpeg, Qt/PySide6 and Python are installed with the app.
+- `QuickCut.exe --self-test <report>` checks a packaged app (used by the build).
 - A log file at `%LOCALAPPDATA%\QuickCut\logs\quickcut.log`, and an error dialog for unexpected crashes that links to the log.
 
 ### Changed

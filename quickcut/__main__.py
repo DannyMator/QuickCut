@@ -41,7 +41,55 @@ def project_arg(argv: list[str]) -> str | None:
     return None
 
 
+def self_test(report: str) -> int:
+    """`QuickCut.exe --self-test report.txt`: used by the build to check a packaged app.
+    Writes what it found (the windowed exe has no console) and returns 0 if usable."""
+    import subprocess
+    import tempfile
+
+    from .media import NO_WINDOW, ffmpeg_path, ffmpeg_version, ffprobe_path, find_tool, probe
+    lines, ok = [f"version {__version__}", f"frozen {getattr(sys, 'frozen', False)}"], True
+    for tool in ("ffmpeg", "ffprobe"):
+        p = find_tool(tool)
+        lines.append(f"{tool} {p}")
+        ok &= bool(p)
+    lines.append(f"ffmpeg_version {ffmpeg_version()}")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            clip, out = os.path.join(d, "t.gif"), os.path.join(d, "o.mp4")
+            subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=64x48:rate=30", "-frames:v", "15", clip],
+                           check=True, creationflags=NO_WINDOW)
+            from .export import build_command
+            from .model import Clip, Project
+            m = probe(clip)
+            p = Project(width=64, height=48, comp_auto=False, comp_out=20, clips=[
+                Clip(path=clip, src_w=m["w"], src_h=m["h"], src_frames=m["frames"],
+                     w=64, h=48, trim_out=m["frames"], loop=True)])
+            args, script, _ = build_command(p, out)
+            subprocess.run(args, check=True, capture_output=True, creationflags=NO_WINDOW)
+            os.remove(script)
+            lines.append(f"export_bytes {os.path.getsize(out)}")
+            ok &= os.path.getsize(out) > 0
+        from PySide6.QtWidgets import QApplication as _QA  # Qt plugins load
+        app = _QA.instance() or _QA(["quickcut", "-platform", "offscreen"])
+        from .main_window import app_icon
+        lines.append(f"icon {not app_icon().isNull()}")
+        ok &= not app_icon().isNull()
+        del app
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"error {e!r}")
+        ok = False
+    lines.append(f"ffprobe_path {ffprobe_path()}")
+    lines.append("RESULT " + ("OK" if ok else "FAIL"))
+    with open(report, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return 0 if ok else 1
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
+        return self_test(sys.argv[2])
     applog.setup()
     _set_windows_app_id()
     app = QApplication(sys.argv)

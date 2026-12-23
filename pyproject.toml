@@ -17,6 +17,9 @@ dependencies = [
 dev = [
     "pytest>=8",
 ]
+build = [
+    "pyinstaller==6.22.3",
+]
 
 [project.gui-scripts]
 quickcut = "quickcut.__main__:main"

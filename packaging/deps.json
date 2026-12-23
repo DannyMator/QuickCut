@@ -1,0 +1,14 @@
+{
+  "ffmpeg": {
+    "version": "n9.1-55-g7b14643730",
+    "build": "BtbN/FFmpeg-Builds autobuild-2026-12-22-12-44 (win64, GPL, shared)",
+    "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/ffmpeg-n9.1-55-g7b14643730-win64-gpl-shared-9.1.zip",
+    "sha256": "3040a89fdac6a629656d23e6f87e3e19564e4cb5a1e6ce8f69e6aa80f4a752f6",
+    "source": "https://github.com/FFmpeg/FFmpeg/tree/7b14643730",
+    "build_scripts": "https://github.com/BtbN/FFmpeg-Builds"
+  },
+  "lgpl3": {
+    "url": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+    "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+  }
+}

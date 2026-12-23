@@ -29,6 +29,37 @@ Environment overrides (used by the tests, and handy for portable runs):
 - `QUICKCUT_DATA_DIR` moves cache, logs and settings (as an `.ini`) to another folder.
 - `QUICKCUT_FFMPEG_DIR` points to a folder that holds `ffmpeg.exe` / `ffprobe.exe`.
 
+## Building the installer
+
+```powershell
+.\build.ps1
+```
+
+`build.ps1` runs these steps in order:
+1. Runs the tests.
+2. Downloads the pinned ffmpeg build and the LGPL text, checking each against the SHA-256 in [`packaging/deps.json`](packaging/deps.json). Downloads are cached in `build\downloads`.
+3. Builds the app folder with PyInstaller ([`packaging/quickcut.spec`](packaging/quickcut.spec)).
+4. Runs `QuickCut.exe --self-test` with Python and ffmpeg removed from PATH. The build fails if the packaged app can't find its ffmpeg, probe a clip, export, or load its icon.
+5. Compiles the installer with Inno Setup ([`packaging/quickcut.iss`](packaging/quickcut.iss)) to `dist\QuickCut-Setup-<version>.exe` (about 65 MB).
+
+Options: `-SkipTests`, and `-NoInstaller` (stop after `build\dist\QuickCut`).
+
+Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+
+What the installer does:
+- Installs per user to `%LOCALAPPDATA%\Programs\QuickCut` with no admin prompt. An admin can choose an all-users install instead.
+- Adds a Start menu entry, plus an optional desktop shortcut.
+- Registers `.qcut` files, so double-clicking a project opens it.
+- Upgrades in place.
+- Includes an uninstaller that removes the preview cache but keeps settings and logs.
+
+Silent install, for scripted setups:
+```powershell
+.\dist\QuickCut-Setup-0.1.0.exe /VERYSILENT /CURRENTUSER /TASKS="assoc"
+```
+
+Third-party licenses ship with the app as `THIRD-PARTY-NOTICES.txt`, `licenses\` and `_internal\ffmpeg\LICENSE.txt`.
+
 ## Tests
 
 ```powershell
@@ -73,4 +104,6 @@ quickcut/        app package
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
 tools/           dev scripts (make_icon.py)
+packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
+build.ps1        one-command installer build
 ```

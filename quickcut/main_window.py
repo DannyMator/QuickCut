@@ -1,0 +1,929 @@
+"""Main window: clip list, canvas, properties, transport, timeline, file + export."""
+from __future__ import annotations
+
+import copy
+import os
+import subprocess
+import uuid
+
+from PySide6.QtCore import QElapsedTimer, QProcess, QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QToolBar,
+    QToolButton, QVBoxLayout, QWidget,
+)
+
+from . import export as exporter
+from .canvas import CanvasView
+from .media import ROOT, VIDEO_FILTER, ProxyManager, probe
+from .model import FPS, OUTSIDE_MODES, Clip, Project, fmt_time
+from .timeline import Timeline
+from .widgets import TimeSpin
+
+PRESETS = [("1920 × 1080 (16:9)", 1920, 1080), ("1080 × 1080 (1:1)", 1080, 1080),
+           ("1080 × 1350 (4:5)", 1080, 1350), ("1080 × 1920 (9:16)", 1080, 1920),
+           ("1280 × 720 (16:9)", 1280, 720), ("Custom", 0, 0)]
+
+
+def spin(lo=-20000, hi=20000, suffix=""):
+    s = QSpinBox()
+    s.setRange(lo, hi)
+    s.setKeyboardTracking(False)
+    s.setAccelerated(True)
+    if suffix:
+        s.setSuffix(suffix)
+    return s
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("LotusVFX", "ClipComposer")
+        self.project = Project()
+        self.project_path: str | None = None
+        self.t = 0
+        self.history: list[str] = []
+        self.hist_i = -1
+        self.saved_state = None
+        self._loading = False
+
+        self.proxies = ProxyManager()
+        self.proxies.ready.connect(self.on_proxy_ready)
+        self.proxies.failed.connect(self.on_proxy_failed)
+
+        self.play_timer = QTimer(self)
+        self.play_timer.setInterval(12)
+        self.play_timer.timeout.connect(self.on_tick)
+        self.clock = QElapsedTimer()
+        self.play_from = 0
+
+        self.commit_timer = QTimer(self)
+        self.commit_timer.setSingleShot(True)
+        self.commit_timer.setInterval(350)
+        self.commit_timer.timeout.connect(self.commit)
+
+        self._build_ui()
+        self._build_actions()
+        self.set_project(Project(), None)
+        self.resize(1600, 950)
+
+    # =====================================================================
+    # UI construction
+    # =====================================================================
+    def _build_ui(self):
+        # --- left: clip list
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(6, 6, 0, 6)
+        lv.addWidget(QLabel("<b>Clips</b>  <span style='color:#888'>(top layer first)</span>"))
+        self.clip_list = QListWidget()
+        self.clip_list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.clip_list.model().rowsMoved.connect(self.on_list_reordered)
+        self.clip_list.currentItemChanged.connect(self.on_list_selection)
+        self.clip_list.itemChanged.connect(self.on_list_item_changed)
+        lv.addWidget(self.clip_list, 1)
+        row = QHBoxLayout()
+        for text, tip, fn in (("+ Add", "Add clips (Ctrl+I)", self.add_clips),
+                              ("Remove", "Remove selected (Del)", self.remove_clip),
+                              ("▲", "Move layer up", lambda: self.move_layer(1)),
+                              ("▼", "Move layer down", lambda: self.move_layer(-1))):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        lv.addLayout(row)
+
+        # --- center: canvas
+        self.canvas = CanvasView(self.proxies)
+        self.canvas.setFocusPolicy(Qt.ClickFocus)
+        self.canvas.clipEdited.connect(self.on_canvas_edited)
+        self.canvas.scene().selectionChanged.connect(self.on_canvas_selection)
+
+        # --- right: properties
+        props = QWidget()
+        pv = QVBoxLayout(props)
+        pv.setContentsMargins(0, 6, 6, 6)
+
+        comp = QGroupBox("Composition")
+        cf = QFormLayout(comp)
+        self.preset = QComboBox()
+        for name, _, _ in PRESETS:
+            self.preset.addItem(name)
+        self.preset.activated.connect(self.on_preset)
+        cf.addRow("Canvas", self.preset)
+        self.comp_w, self.comp_h = spin(16, 8192, " px"), spin(16, 8192, " px")
+        self.comp_w.valueChanged.connect(self.on_comp_size)
+        self.comp_h.valueChanged.connect(self.on_comp_size)
+        cf.addRow("Width", self.comp_w)
+        cf.addRow("Height", self.comp_h)
+        self.comp_in, self.comp_out = TimeSpin(), TimeSpin()
+        self.comp_in.valueChanged.connect(self.on_comp_range)
+        self.comp_out.valueChanged.connect(self.on_comp_range)
+        cf.addRow("In", self.comp_in)
+        cf.addRow("Out", self.comp_out)
+        self.comp_auto = QCheckBox("Out follows longest clip")
+        self.comp_auto.toggled.connect(self.on_comp_auto)
+        cf.addRow("", self.comp_auto)
+        self.comp_len = QLabel()
+        cf.addRow("Length", self.comp_len)
+        pv.addWidget(comp)
+
+        self.clip_box = QGroupBox("Clip")
+        f = QFormLayout(self.clip_box)
+        self.lbl_name = QLabel()
+        self.lbl_name.setWordWrap(True)
+        f.addRow(self.lbl_name)
+        self.lbl_src = QLabel()
+        self.lbl_src.setStyleSheet("color:#999")
+        f.addRow(self.lbl_src)
+        self.sx, self.sy, self.sw, self.sh = spin(), spin(), spin(2), spin(2)
+        for s in (self.sx, self.sy, self.sw, self.sh):
+            s.valueChanged.connect(self.on_transform_spin)
+        f.addRow("X", self.sx)
+        f.addRow("Y", self.sy)
+        f.addRow("Width", self.sw)
+        f.addRow("Height", self.sh)
+        self.lock_aspect = QCheckBox("Lock aspect ratio")
+        self.lock_aspect.setChecked(True)
+        f.addRow("", self.lock_aspect)
+        self.lbl_scale = QLabel()
+        self.lbl_scale.setStyleSheet("color:#999")
+        f.addRow("Scale", self.lbl_scale)
+        brow = QHBoxLayout()
+        for text, tip, fn in (("Fit", "Fit inside canvas", lambda: self.size_preset("fit")),
+                              ("Fill", "Cover the whole canvas", lambda: self.size_preset("fill")),
+                              ("100%", "Native size", lambda: self.size_preset("native")),
+                              ("Center", "Center on canvas", lambda: self.size_preset("center"))):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            brow.addWidget(b)
+        f.addRow(brow)
+
+        self.cl, self.ct, self.cr, self.cb = (spin(0, 20000, " px") for _ in range(4))
+        for s in (self.cl, self.ct, self.cr, self.cb):
+            s.valueChanged.connect(self.on_crop_spin)
+        f.addRow("Crop left", self.cl)
+        f.addRow("Crop top", self.ct)
+        f.addRow("Crop right", self.cr)
+        f.addRow("Crop bottom", self.cb)
+        b = QPushButton("Reset crop")
+        b.clicked.connect(self.reset_crop)
+        f.addRow("", b)
+
+        self.s_start, self.s_in, self.s_out = TimeSpin(), TimeSpin(), TimeSpin()
+        self.s_start.valueChanged.connect(self.on_timing_spin)
+        self.s_in.valueChanged.connect(self.on_timing_spin)
+        self.s_out.valueChanged.connect(self.on_timing_spin)
+        f.addRow("Starts at", self.s_start)
+        f.addRow("Trim in", self.s_in)
+        f.addRow("Trim out", self.s_out)
+        self.lbl_len = QLabel()
+        self.lbl_len.setStyleSheet("color:#999")
+        f.addRow("Length", self.lbl_len)
+        self.chk_loop = QCheckBox("Loop until comp end")
+        self.chk_loop.toggled.connect(self.on_timing_spin)
+        f.addRow("", self.chk_loop)
+        self.cmb_outside = QComboBox()
+        for value, label in OUTSIDE_MODES.items():
+            self.cmb_outside.addItem(label, value)
+        self.cmb_outside.setToolTip(
+            "What the clip shows before it starts and after it ends:\n"
+            "Hidden: nothing.\nHold first/last frame: freeze on the trim in / trim out frame.\n"
+            "Hold frame, dimmed: the same freeze with a 50% black overlay.")
+        self.cmb_outside.currentIndexChanged.connect(self.on_timing_spin)
+        f.addRow("Outside playback", self.cmb_outside)
+        trow = QHBoxLayout()
+        for text, tip, fn in (("Start at playhead", "Move clip start to the playhead",
+                               lambda: self.timing_preset("start")),
+                              ("Cut in", "Trim in at playhead", lambda: self.timing_preset("in")),
+                              ("Cut out", "Trim out at playhead", lambda: self.timing_preset("out"))):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            trow.addWidget(b)
+        f.addRow(trow)
+        pv.addWidget(self.clip_box)
+        pv.addStretch(1)
+
+        help_lbl = QLabel(
+            "<span style='color:#888'>Drag to move · <span style='color:#38a8ff'>corners</span> "
+            "resize (Shift = free) · <span style='color:#ffb020'>edges</span> mask · "
+            "<b>Ctrl</b>+drag moves image inside mask, Ctrl+corner scales it · "
+            "Alt = no snap · wheel zoom · middle-drag pan · "
+            "<b>F</b> fit view · Space play · ←/→ frame · I/O comp in/out</span>")
+        help_lbl.setWordWrap(True)
+        pv.addWidget(help_lbl)
+
+        scroll = QScrollArea()
+        scroll.setWidget(props)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(290)
+
+        # --- bottom: transport + timeline
+        bottom = QWidget()
+        bv = QVBoxLayout(bottom)
+        bv.setContentsMargins(6, 0, 6, 6)
+        tr = QHBoxLayout()
+        self.btn_play = QPushButton("▶  Play")
+        self.btn_play.setFixedWidth(90)
+        self.btn_play.clicked.connect(self.toggle_play)
+        for text, tip, fn in (("⏮", "Go to comp in (Home)", self.go_start),
+                              ("◀|", "Previous frame (←)", lambda: self.step(-1)),
+                              ("|▶", "Next frame (→)", lambda: self.step(1))):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            tr.addWidget(b)
+        tr.insertWidget(1, self.btn_play)
+        self.lbl_time = QLabel()
+        self.lbl_time.setStyleSheet("font-family: Consolas, monospace; font-size: 13px; padding-left:8px")
+        tr.addWidget(self.lbl_time)
+        tr.addStretch(1)
+        self.lbl_status = QLabel()
+        self.lbl_status.setStyleSheet("color:#aaa")
+        tr.addWidget(self.lbl_status)
+        bv.addLayout(tr)
+        self.timeline = Timeline()
+        self.timeline.setFocusPolicy(Qt.ClickFocus)
+        self.timeline.seek.connect(self.set_time)
+        self.timeline.selected.connect(self.select_clip)
+        self.timeline.edited.connect(self.on_timeline_edited)
+        tscroll = QScrollArea()
+        tscroll.setWidget(self.timeline)
+        tscroll.setWidgetResizable(True)
+        tscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        bv.addWidget(tscroll, 1)
+
+        hsplit = QSplitter(Qt.Horizontal)
+        hsplit.addWidget(left)
+        hsplit.addWidget(self.canvas)
+        hsplit.addWidget(scroll)
+        hsplit.setStretchFactor(1, 1)
+        hsplit.setSizes([240, 1050, 310])
+        vsplit = QSplitter(Qt.Vertical)
+        vsplit.addWidget(hsplit)
+        vsplit.addWidget(bottom)
+        vsplit.setStretchFactor(0, 1)
+        vsplit.setSizes([690, 260])
+        self.setCentralWidget(vsplit)
+
+    def _build_actions(self):
+        tb = QToolBar("Main")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+
+        def act(text, shortcut, fn, checkable=False, tip=None):
+            a = QAction(text, self)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+                a.setShortcutContext(Qt.WindowShortcut)
+            a.setCheckable(checkable)
+            a.triggered.connect(fn)
+            a.setToolTip(f"{tip or text} ({shortcut})" if shortcut else (tip or text))
+            self.addAction(a)
+            return a
+
+        tb.addAction(act("New", "Ctrl+N", self.new_project))
+        tb.addAction(act("Open…", "Ctrl+O", self.open_project))
+        tb.addAction(act("Save", "Ctrl+S", self.save_project))
+        tb.addAction(act("Save As…", "Ctrl+Shift+S", self.save_project_as))
+        tb.addSeparator()
+        tb.addAction(act("Undo", "Ctrl+Z", self.undo))
+        tb.addAction(act("Redo", "Ctrl+Y", self.redo))
+        act("Redo", "Ctrl+Shift+Z", self.redo)
+        tb.addSeparator()
+        tb.addAction(act("Add Clips…", "Ctrl+I", self.add_clips))
+        tb.addAction(act("Duplicate", "Ctrl+D", self.duplicate_clip))
+        tb.addAction(act("Fit View", "F", lambda: self.canvas.fit()))
+        tb.addSeparator()
+        a = act("Export MP4…", "Ctrl+E", self.export)
+        tb.addAction(a)
+        tb.widgetForAction(a).setStyleSheet("font-weight:bold; color:#7fd0ff")
+
+        for key, fn in (("Space", self.toggle_play), ("Left", lambda: self.step(-1)),
+                        ("Right", lambda: self.step(1)), ("Shift+Left", lambda: self.step(-10)),
+                        ("Shift+Right", lambda: self.step(10)), ("Home", self.go_start),
+                        ("Delete", self.remove_clip), ("I", self.set_in_here),
+                        ("O", self.set_out_here)):
+            QShortcut(QKeySequence(key), self, fn)
+
+    # =====================================================================
+    # Project / state plumbing
+    # =====================================================================
+    def set_project(self, project: Project, path: str | None):
+        self.stop()
+        self.project = project
+        self.project_path = path
+        self.canvas.set_project(project)
+        self.timeline.set_project(project)
+        self.apply_proxy_counts()
+        self.history = [project.dumps()]
+        self.hist_i = 0
+        self.saved_state = self.history[0]
+        self.t = project.comp_in
+        self.refresh_all()
+        for c in project.clips:
+            self.proxies.request(c.path)
+        self.update_status()
+        QTimer.singleShot(0, self.canvas.fit)
+
+    def refresh_all(self, keep_sel: str | None = None):
+        sel = keep_sel or self.selected_id()
+        self.canvas.project = self.project
+        self.timeline.project = self.project
+        self.canvas.rebuild()
+        self.timeline.relayout()
+        self.rebuild_list()
+        self.select_clip(sel if self.project.find(sel) else None)
+        self.load_comp_props()
+        self.set_time(self.t)
+        self.update_title()
+
+    def selected_id(self) -> str | None:
+        return self.canvas.selected_id() if self.canvas.project else None
+
+    def selected(self) -> Clip | None:
+        return self.project.find(self.selected_id())
+
+    def commit_later(self):
+        self.commit_timer.start()
+
+    def commit(self):
+        self.commit_timer.stop()
+        s = self.project.dumps()
+        if self.history and self.history[self.hist_i] == s:
+            return
+        del self.history[self.hist_i + 1:]
+        self.history.append(s)
+        if len(self.history) > 200:
+            self.history.pop(0)
+        self.hist_i = len(self.history) - 1
+        self.update_title()
+
+    def _restore(self, s: str):
+        sel = self.selected_id()
+        self.project = Project.loads(s)
+        self.apply_proxy_counts()
+        self.refresh_all(sel)
+
+    def undo(self):
+        self.commit()
+        if self.hist_i > 0:
+            self.hist_i -= 1
+            self._restore(self.history[self.hist_i])
+
+    def redo(self):
+        if self.hist_i < len(self.history) - 1:
+            self.hist_i += 1
+            self._restore(self.history[self.hist_i])
+
+    def is_dirty(self) -> bool:
+        return self.project.dumps() != self.saved_state
+
+    def update_title(self):
+        name = os.path.basename(self.project_path) if self.project_path else "Untitled"
+        self.setWindowTitle(f"{'• ' if self.is_dirty() else ''}{name} — QuickCut")
+
+    def edited(self, finished: bool):
+        """Common refresh after any model edit."""
+        if self.project.comp_auto:
+            self.project.refresh_auto()
+        self.canvas.show_frame(self.t)
+        self.canvas.viewport().update()
+        self.timeline.update()
+        self.load_clip_props()
+        self.load_comp_props()
+        self.update_time_label()
+        if finished:
+            self.commit()
+        else:
+            self.update_title()
+
+    # =====================================================================
+    # Proxies
+    # =====================================================================
+    def apply_proxy_counts(self):
+        for c in self.project.clips:
+            info = self.proxies.info(c.path)
+            if info and info.count != c.src_frames:
+                if c.trim_out >= c.src_frames or c.trim_out > info.count:
+                    c.trim_out = info.count
+                c.trim_in = min(c.trim_in, c.trim_out - 1)
+                c.src_frames = info.count
+
+    def on_proxy_ready(self, path: str):
+        was_clean = not self.is_dirty()
+        self.apply_proxy_counts()
+        if self.project.comp_auto:
+            self.project.refresh_auto()
+        # proxy metadata isn't a user edit: fold it into the current history entry
+        if self.history:
+            self.history[self.hist_i] = self.project.dumps()
+        if was_clean:
+            self.saved_state = self.project.dumps()
+        self.edited(False)
+        self.update_status()
+
+    def on_proxy_failed(self, path: str, msg: str):
+        QMessageBox.warning(self, "Preview failed",
+                            f"Couldn't build a preview for:\n{path}\n\n{msg}")
+        self.update_status()
+
+    def update_status(self):
+        n = len(self.proxies.pending)
+        self.lbl_status.setText(f"Building previews… ({n} left)" if n else "")
+
+    # =====================================================================
+    # Clip list
+    # =====================================================================
+    def rebuild_list(self):
+        self._loading = True
+        self.clip_list.clear()
+        for c in reversed(self.project.clips):
+            it = QListWidgetItem(c.name)
+            it.setData(Qt.UserRole, c.id)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled)
+            it.setCheckState(Qt.Checked if c.visible else Qt.Unchecked)
+            it.setToolTip(c.path)
+            self.clip_list.addItem(it)
+        self._loading = False
+
+    def on_list_reordered(self, *args):
+        ids = [self.clip_list.item(i).data(Qt.UserRole) for i in range(self.clip_list.count())]
+        by_id = {c.id: c for c in self.project.clips}
+        self.project.clips = [by_id[i] for i in reversed(ids) if i in by_id]
+        sel = self.selected_id()
+        QTimer.singleShot(0, lambda: (self.refresh_all(sel), self.commit()))
+
+    def on_list_selection(self, cur, _prev):
+        if self._loading or cur is None:
+            return
+        self.select_clip(cur.data(Qt.UserRole))
+
+    def on_list_item_changed(self, it):
+        if self._loading:
+            return
+        c = self.project.find(it.data(Qt.UserRole))
+        if c:
+            c.visible = it.checkState() == Qt.Checked
+            self.edited(True)
+
+    def select_clip(self, clip_id: str | None):
+        self.canvas.select(clip_id)
+        self.timeline.selected_id = clip_id
+        self.timeline.update()
+        self._loading = True
+        for i in range(self.clip_list.count()):
+            if self.clip_list.item(i).data(Qt.UserRole) == clip_id:
+                self.clip_list.setCurrentRow(i)
+                break
+        else:
+            self.clip_list.setCurrentRow(-1)
+        self._loading = False
+        self.load_clip_props()
+
+    def on_canvas_selection(self):
+        cid = self.canvas.selected_id()
+        self.timeline.selected_id = cid
+        self.timeline.update()
+        self._loading = True
+        for i in range(self.clip_list.count()):
+            if self.clip_list.item(i).data(Qt.UserRole) == cid:
+                self.clip_list.setCurrentRow(i)
+        self._loading = False
+        self.load_clip_props()
+
+    # =====================================================================
+    # Clip operations
+    # =====================================================================
+    def add_clips(self):
+        start_dir = self.settings.value("clip_dir", os.path.dirname(ROOT))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, VIDEO_FILTER)
+        if not paths:
+            return
+        self.settings.setValue("clip_dir", os.path.dirname(paths[0]))
+        W, H = self.project.width, self.project.height
+        last = None
+        for path in paths:
+            try:
+                m = probe(path)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "Can't read clip", f"{path}\n\n{e}")
+                continue
+            k = min(1.0, W / m["w"], H / m["h"])
+            w, h = round(m["w"] * k), round(m["h"] * k)
+            c = Clip(path=os.path.abspath(path), src_w=m["w"], src_h=m["h"],
+                     src_frames=m["frames"], x=round((W - w) / 2), y=round((H - h) / 2),
+                     w=w, h=h, trim_out=m["frames"],
+                     loop=path.lower().endswith(".gif"))
+            self.project.clips.append(c)
+            self.proxies.request(c.path)
+            last = c.id
+        self.apply_proxy_counts()
+        self.project.refresh_auto()
+        self.refresh_all(last)
+        self.commit()
+        self.update_status()
+
+    def remove_clip(self):
+        c = self.selected()
+        if not c:
+            return
+        self.project.clips.remove(c)
+        self.refresh_all()
+        self.select_clip(None)
+        self.edited(True)
+
+    def duplicate_clip(self):
+        c = self.selected()
+        if not c:
+            return
+        d = copy.deepcopy(c)
+        d.id = uuid.uuid4().hex[:8]
+        d.x += 20
+        d.y += 20
+        self.project.clips.insert(self.project.clips.index(c) + 1, d)
+        self.refresh_all(d.id)
+        self.edited(True)
+
+    def move_layer(self, direction: int):
+        c = self.selected()
+        if not c:
+            return
+        clips = self.project.clips
+        i = clips.index(c)
+        j = i + direction
+        if 0 <= j < len(clips):
+            clips[i], clips[j] = clips[j], clips[i]
+            self.refresh_all(c.id)
+            self.commit()
+
+    # =====================================================================
+    # Properties panel
+    # =====================================================================
+    def _set(self, widget, value):
+        widget.blockSignals(True)
+        widget.setValue(int(round(value)))
+        widget.blockSignals(False)
+
+    def load_comp_props(self):
+        p = self.project
+        self._set(self.comp_w, p.width)
+        self._set(self.comp_h, p.height)
+        idx = next((i for i, (_, w, h) in enumerate(PRESETS) if (w, h) == (p.width, p.height)),
+                   len(PRESETS) - 1)
+        self.preset.setCurrentIndex(idx)
+        self._set(self.comp_in, p.comp_in)
+        self._set(self.comp_out, p.comp_out)
+        self.comp_auto.blockSignals(True)
+        self.comp_auto.setChecked(p.comp_auto)
+        self.comp_auto.blockSignals(False)
+        self.comp_len.setText(f"{(p.comp_out - p.comp_in) / FPS:.2f}s  "
+                              f"({p.comp_out - p.comp_in} frames @ {FPS} fps)")
+
+    def load_clip_props(self):
+        c = self.selected()
+        self.clip_box.setEnabled(c is not None)
+        if not c:
+            self.lbl_name.setText("<i>No clip selected</i>")
+            self.lbl_src.setText("")
+            return
+        self.lbl_name.setText(f"<b>{c.name}</b>")
+        self.lbl_src.setText(f"Source {c.src_w}×{c.src_h}, {c.src_frames / FPS:.2f}s")
+        for w, v in ((self.sx, c.x), (self.sy, c.y), (self.sw, c.w), (self.sh, c.h),
+                     (self.cl, c.crop_l), (self.ct, c.crop_t), (self.cr, c.crop_r),
+                     (self.cb, c.crop_b), (self.s_start, c.start), (self.s_in, c.trim_in),
+                     (self.s_out, c.trim_out)):
+            self._set(w, v)
+        self.lbl_scale.setText(f"{c.w / c.crop_w * 100:.1f}%")
+        self.lbl_len.setText(f"{c.length / FPS:.2f}s ({c.length} frames)")
+        self.chk_loop.blockSignals(True)
+        self.chk_loop.setChecked(c.loop)
+        self.chk_loop.blockSignals(False)
+        self.cmb_outside.blockSignals(True)
+        self.cmb_outside.setCurrentIndex(max(0, self.cmb_outside.findData(c.outside)))
+        self.cmb_outside.blockSignals(False)
+
+    def on_transform_spin(self):
+        c = self.selected()
+        if not c:
+            return
+        nw, nh = self.sw.value(), self.sh.value()
+        if self.lock_aspect.isChecked():
+            aspect = c.w / max(1, c.h)
+            if nw != round(c.w):
+                nh = round(nw / aspect)
+            elif nh != round(c.h):
+                nw = round(nh * aspect)
+        c.x, c.y, c.w, c.h = self.sx.value(), self.sy.value(), max(2, nw), max(2, nh)
+        self.canvas.items_by_id[c.id].sync()
+        self.edited(False)
+        self.commit_later()
+
+    def set_crop(self, c: Clip, l, t, r, b):
+        """Change crop keeping scale and on-canvas content position."""
+        l = min(max(0, l), c.src_w - 2)
+        r = min(max(0, r), c.src_w - l - 2)
+        t = min(max(0, t), c.src_h - 2)
+        b = min(max(0, b), c.src_h - t - 2)
+        kx, ky = c.w / c.crop_w, c.h / c.crop_h
+        c.x += (l - c.crop_l) * kx
+        c.y += (t - c.crop_t) * ky
+        c.crop_l, c.crop_t, c.crop_r, c.crop_b = l, t, r, b
+        c.x, c.y = round(c.x), round(c.y)
+        c.w, c.h = round(c.crop_w * kx), round(c.crop_h * ky)
+
+    def on_crop_spin(self):
+        c = self.selected()
+        if not c:
+            return
+        self.set_crop(c, self.cl.value(), self.ct.value(), self.cr.value(), self.cb.value())
+        self.canvas.items_by_id[c.id].sync()
+        self.edited(False)
+        self.commit_later()
+
+    def reset_crop(self):
+        c = self.selected()
+        if c:
+            self.set_crop(c, 0, 0, 0, 0)
+            self.canvas.items_by_id[c.id].sync()
+            self.edited(True)
+
+    def size_preset(self, kind: str):
+        c = self.selected()
+        if not c:
+            return
+        W, H = self.project.width, self.project.height
+        if kind in ("fit", "fill"):
+            f = (min if kind == "fit" else max)(W / c.crop_w, H / c.crop_h)
+            c.w, c.h = round(c.crop_w * f), round(c.crop_h * f)
+        elif kind == "native":
+            c.w, c.h = c.crop_w, c.crop_h
+        c.x, c.y = round((W - c.w) / 2), round((H - c.h) / 2)
+        self.canvas.items_by_id[c.id].sync()
+        self.edited(True)
+
+    def on_timing_spin(self):
+        c = self.selected()
+        if not c:
+            return
+        c.start = self.s_start.value()
+        c.trim_in = min(self.s_in.value(), c.src_frames - 1)
+        c.trim_out = min(max(self.s_out.value(), c.trim_in + 1), c.src_frames)
+        c.loop = self.chk_loop.isChecked()
+        c.outside = self.cmb_outside.currentData() or "hidden"
+        self.edited(False)
+        self.commit_later()
+
+    def timing_preset(self, kind: str):
+        c = self.selected()
+        if not c:
+            return
+        if kind == "start":
+            c.start = self.t
+        else:
+            f = c.source_frame_at(self.t)
+            if f is None:
+                return
+            if kind == "in":
+                c.start = self.t
+                c.trim_in = f
+            else:
+                c.trim_out = f + 1
+        self.edited(True)
+
+    def on_preset(self, i: int):
+        _, w, h = PRESETS[i]
+        if w:
+            self.project.width, self.project.height = w, h
+            self.canvas.update_scene_rect()
+            self.canvas.fit()
+            self.edited(True)
+
+    def on_comp_size(self):
+        self.project.width, self.project.height = self.comp_w.value(), self.comp_h.value()
+        self.canvas.update_scene_rect()
+        self.edited(False)
+        self.commit_later()
+
+    def on_comp_range(self):
+        p = self.project
+        p.comp_in = self.comp_in.value()
+        p.comp_out = max(p.comp_in + 1, self.comp_out.value())
+        p.comp_auto = False
+        self.edited(False)
+        self.commit_later()
+
+    def on_comp_auto(self, on: bool):
+        self.project.comp_auto = on
+        self.edited(True)
+
+    def set_in_here(self):
+        p = self.project
+        p.comp_in = min(self.t, p.comp_out - 1)
+        self.edited(True)
+
+    def set_out_here(self):
+        p = self.project
+        p.comp_out = max(self.t + 1, p.comp_in + 1)
+        p.comp_auto = False
+        self.edited(True)
+
+    def on_canvas_edited(self, clip_id: str, finished: bool):
+        self.edited(finished)
+
+    def on_timeline_edited(self, finished: bool):
+        self.edited(finished)
+
+    # =====================================================================
+    # Playback
+    # =====================================================================
+    def set_time(self, t: int):
+        self.t = max(0, int(t))
+        self.canvas.show_frame(self.t)
+        self.timeline.playhead = self.t
+        self.timeline.update()
+        self.update_time_label()
+
+    def update_time_label(self):
+        p = self.project
+        self.lbl_time.setText(f"{fmt_time(self.t)}   /   in {fmt_time(p.comp_in)}  "
+                              f"out {fmt_time(p.comp_out)}")
+
+    def toggle_play(self):
+        if self.play_timer.isActive():
+            self.stop()
+            return
+        p = self.project
+        if not (p.comp_in <= self.t < p.comp_out - 1):
+            self.t = p.comp_in
+        self.play_from = self.t
+        self.clock.start()
+        self.play_timer.start()
+        self.btn_play.setText("❚❚  Pause")
+
+    def stop(self):
+        self.play_timer.stop()
+        self.btn_play.setText("▶  Play")
+
+    def on_tick(self):
+        p = self.project
+        f = self.play_from + int(self.clock.elapsed() * FPS / 1000)
+        if f >= p.comp_out:
+            self.play_from = p.comp_in
+            self.clock.restart()
+            f = p.comp_in
+        if f != self.t:
+            self.set_time(f)
+
+    def step(self, n: int):
+        self.stop()
+        self.set_time(self.t + n)
+
+    def go_start(self):
+        self.stop()
+        self.set_time(self.project.comp_in)
+
+    # =====================================================================
+    # Files
+    # =====================================================================
+    def maybe_save(self) -> bool:
+        if not self.is_dirty() or not self.project.clips:
+            return True
+        r = QMessageBox.question(self, "Unsaved changes", "Save changes to this project?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Save:
+            return self.save_project()
+        return r == QMessageBox.Discard
+
+    def new_project(self):
+        if self.maybe_save():
+            self.set_project(Project(), None)
+
+    def open_project(self):
+        if not self.maybe_save():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open project", self.settings.value("project_dir", ROOT),
+            "QuickCut project (*.json)")
+        if not path:
+            return
+        try:
+            p = Project.load(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Open failed", str(e))
+            return
+        missing = [c.path for c in p.clips if not os.path.exists(c.path)]
+        if missing:
+            QMessageBox.warning(self, "Missing clips", "These files weren't found:\n\n"
+                                + "\n".join(missing))
+        self.settings.setValue("project_dir", os.path.dirname(path))
+        self.set_project(p, path)
+
+    def save_project(self) -> bool:
+        if not self.project_path:
+            return self.save_project_as()
+        self.commit()
+        self.project.save(self.project_path)
+        self.saved_state = self.project.dumps()
+        self.update_title()
+        return True
+
+    def save_project_as(self) -> bool:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save project", self.settings.value("project_dir", ROOT),
+            "QuickCut project (*.json)")
+        if not path:
+            return False
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        self.settings.setValue("project_dir", os.path.dirname(path))
+        self.project_path = path
+        return self.save_project()
+
+    def closeEvent(self, e):
+        if self.maybe_save():
+            e.accept()
+        else:
+            e.ignore()
+
+    # =====================================================================
+    # Export
+    # =====================================================================
+    def export(self):
+        p = self.project
+        if not any(c.visible for c in p.clips):
+            QMessageBox.information(self, "Nothing to export", "Add at least one visible clip.")
+            return
+        self.stop()
+        default_name = (os.path.splitext(os.path.basename(self.project_path))[0]
+                        if self.project_path else "composition") + ".mp4"
+        start = os.path.join(self.settings.value("export_dir", os.path.dirname(ROOT)), default_name)
+        out, _ = QFileDialog.getSaveFileName(self, "Export MP4", start, "MP4 video (*.mp4)")
+        if not out:
+            return
+        if not out.lower().endswith(".mp4"):
+            out += ".mp4"
+        self.settings.setValue("export_dir", os.path.dirname(out))
+
+        args, script, total = exporter.build_command(p, out)
+        proc = QProcess(self)
+        dlg = QProgressDialog("Rendering…", "Cancel", 0, total, self)
+        dlg.setWindowTitle("Export")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        err: list[str] = []
+        state = {"cancelled": False}
+
+        def on_out():
+            for line in bytes(proc.readAllStandardOutput()).decode(errors="ignore").splitlines():
+                if line.startswith("frame="):
+                    try:
+                        dlg.setValue(min(total, int(line[6:])))
+                    except ValueError:
+                        pass
+
+        def on_err():
+            err.append(bytes(proc.readAllStandardError()).decode(errors="ignore"))
+
+        def on_cancel():
+            state["cancelled"] = True
+            proc.kill()
+
+        def on_done(code, _status):
+            dlg.reset()
+            try:
+                os.remove(script)
+            except OSError:
+                pass
+            if state["cancelled"]:
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+                return
+            if code != 0:
+                QMessageBox.critical(self, "Export failed", "".join(err)[-2500:])
+                return
+            box = QMessageBox(self)
+            box.setWindowTitle("Export finished")
+            box.setText(f"Saved {os.path.basename(out)}\n"
+                        f"{p.width}×{p.height}, {total / FPS:.2f}s")
+            open_btn = box.addButton("Show in folder", QMessageBox.AcceptRole)
+            box.addButton(QMessageBox.Close)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(out)])
+
+        proc.readyReadStandardOutput.connect(on_out)
+        proc.readyReadStandardError.connect(on_err)
+        proc.finished.connect(on_done)
+        dlg.canceled.connect(on_cancel)
+        proc.start(args[0], args[1:])

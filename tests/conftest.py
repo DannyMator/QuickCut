@@ -1,0 +1,82 @@
+"""Shared fixtures. Test clips are generated with ffmpeg, so no real footage is needed."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+def pytest_collection_modifyitems(config, items):
+    if HAVE_FFMPEG:
+        return
+    skip = pytest.mark.skip(reason="ffmpeg/ffprobe not on PATH")
+    for item in items:
+        if "ffmpeg" in item.keywords:
+            item.add_marker(skip)
+
+
+def run_ffmpeg(*args: str):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)
+
+
+@pytest.fixture(scope="session")
+def media(tmp_path_factory):
+    """Small synthetic clips:
+    - mp4: 320x240, 30 fps, 90 frames (3 s), colourful test pattern (never black)
+    - gif: 200x120, 43 frames at 30 fps -> GIF delays of 30/40 ms, which don't line up
+      with 1/30 s (this is what used to drop a frame at loop seams)
+    """
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg/ffprobe not on PATH")
+    d = tmp_path_factory.mktemp("media")
+    mp4 = d / "pattern.mp4"
+    gif = d / "loop.gif"
+    run_ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=3",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", str(mp4))
+    run_ffmpeg("-f", "lavfi", "-i", "testsrc2=size=200x120:rate=30",
+               "-frames:v", "43", str(gif))
+    return {"mp4": str(mp4), "gif": str(gif), "dir": d}
+
+
+def frame_count(path: str) -> int:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames", "-of", "json", path],
+        capture_output=True, text=True, check=True).stdout
+    return int(json.loads(out)["streams"][0]["nb_read_frames"])
+
+
+def region_luma(path: str, w: int, h: int, x: int, y: int) -> list[float]:
+    """Average luma (YAVG, 16..235) of a region, for every frame of a video."""
+    out = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, "-vf",
+         f"crop={w}:{h}:{x}:{y},signalstats,"
+         "metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"],
+        capture_output=True, text=True, check=True).stdout
+    return [float(line.split("=", 1)[1]) for line in out.splitlines()
+            if "YAVG=" in line]
+
+
+@pytest.fixture
+def render(tmp_path):
+    """Render a Project with the real export command and return the output path."""
+    from quickcut.export import build_command
+
+    def _render(project, name="out.mp4"):
+        out = str(tmp_path / name)
+        args, script, total = build_command(project, out)
+        try:
+            r = subprocess.run(args, capture_output=True, text=True)
+        finally:
+            os.remove(script)
+        assert r.returncode == 0, r.stderr[-2000:]
+        return out, total
+
+    return _render

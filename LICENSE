@@ -1,0 +1,8 @@
+Copyright (c) 2026 The QuickCut author. All rights reserved.
+
+This software and its source code are proprietary and confidential. No part of
+it may be copied, modified, distributed or used without the prior written
+permission of the copyright holder.
+
+Third-party components (PySide6/Qt, FFmpeg and others) are licensed under their
+own terms; see their respective licenses.

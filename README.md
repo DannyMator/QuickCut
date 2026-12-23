@@ -14,6 +14,21 @@ python -m venv .venv
 .venv\Scripts\python -m quickcut
 ```
 
+To open a project directly: `.venv\Scripts\python -m quickcut "path\to\project.qcut"`.
+
+## Where QuickCut keeps things
+
+| What | Where |
+|---|---|
+| Preview cache | `%LOCALAPPDATA%\QuickCut\cache`. Limit and clear it from the **Tools** menu. |
+| Log | `%LOCALAPPDATA%\QuickCut\logs\quickcut.log` (**Tools ▸ Open Log Folder**) |
+| Settings | Registry `HKCU\Software\QuickCut\QuickCut` |
+| ffmpeg | Bundled `ffmpeg\` next to the app first, then PATH |
+
+Environment overrides (used by the tests, and handy for portable runs):
+- `QUICKCUT_DATA_DIR` moves cache, logs and settings (as an `.ini`) to another folder.
+- `QUICKCUT_FFMPEG_DIR` points to a folder that holds `ffmpeg.exe` / `ffprobe.exe`.
+
 ## Tests
 
 ```powershell
@@ -23,6 +38,7 @@ python -m venv .venv
 - The tests make their own small test clips with ffmpeg. They don't need any of your footage.
 - Tests marked `ffmpeg` render real video. Skip them with `-m "not ffmpeg"`.
 - Tests marked `gui` run Qt offscreen, so no window opens.
+- The suite uses a throwaway data folder, so it never touches your real settings, cache or logs.
 
 ## Using the editor
 
@@ -48,9 +64,13 @@ Ctrl+D duplicate · Ctrl+Z / Ctrl+Y undo/redo · F fit view · wheel zoom · mid
 quickcut/        app package
   model.py       project/clip data, timing math, JSON
   export.py      project -> ffmpeg filter graph
-  media.py       ffprobe, preview proxies, frame cache
+  media.py       ffmpeg lookup, ffprobe, preview proxies, frame cache
+  paths.py       data folder, settings, preview cache housekeeping
+  applog.py      log file and crash dialog
+  resources/     app icon
   canvas.py      canvas view and clip handles
   timeline.py    timeline widget
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
+tools/           dev scripts (make_icon.py)
 ```

@@ -24,7 +24,7 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 
 ---
 
-## Phase 0: Move and set up the repo ✅ *(done 2026-12-23, except creating the GitHub repo and pushing)*
+## Phase 0: Move and set up the repo ✅ *(done 2026-12-23: [DannyMator/quickcut](https://github.com/DannyMator/quickcut), private)*
 1. Copy the code into `QuickCut/`, renaming the package `composer` → `quickcut`. Leave out `.venv/`, `cache/`, and your portfolio `.json` projects; those stay with the portfolio.
 2. Set up the repo: `git init`, `.gitignore`, `pyproject.toml` (with pinned dependencies), `README.md`, `LICENSE` (proprietary / all rights reserved, since it's private), and `CHANGELOG.md`.
 3. Make a new dev environment, with `pip install -e .[dev]`.
@@ -33,7 +33,7 @@ This doc covers turning the `_composer` tool from the Lotus portfolio folder int
 
 **Done when:** `QuickCut/` runs from source and the tests pass. The old `_composer/` folder stays untouched until you decide to delete it.
 
-## Phase 1: Make the app ready to install
+## Phase 1: Make the app ready to install ✅ *(done 2026-12-23; `.qcut` double-click needs the installer's file association from Phase 2)*
 - **Version:** `quickcut/__version__` is the only place the version is set. The window title, the About dialog and the installer all read it from there.
 - **User data paths:**
   - The preview cache moves to `%LOCALAPPDATA%\QuickCut\cache`.

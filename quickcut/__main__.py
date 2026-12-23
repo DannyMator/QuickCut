@@ -1,9 +1,10 @@
+import os
 import sys
 
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .main_window import MainWindow
+from . import __version__, applog, paths
 from .media import ffmpeg_ok
 
 
@@ -21,21 +22,53 @@ def dark_palette() -> QPalette:
     return p
 
 
+def _set_windows_app_id():
+    """Give the taskbar our own icon/grouping instead of python.exe's."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                f"QuickCut.QuickCut.{__version__}")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def project_arg(argv: list[str]) -> str | None:
+    """A project path passed on the command line (e.g. by double-clicking a .qcut)."""
+    for a in argv[1:]:
+        if a.lower().endswith((paths.PROJECT_EXT, ".json")) and os.path.isfile(a):
+            return os.path.abspath(a)
+    return None
+
+
 def main():
+    applog.setup()
+    _set_windows_app_id()
     app = QApplication(sys.argv)
-    app.setApplicationName("QuickCut")
+    app.setApplicationName(paths.APP_NAME)
+    app.setOrganizationName(paths.APP_NAME)
+    app.setApplicationVersion(__version__)
     app.setStyle("Fusion")
     app.setPalette(dark_palette())
     if not ffmpeg_ok():
-        QMessageBox.critical(None, "ffmpeg not found",
-                             "ffmpeg and ffprobe must be on PATH.")
+        applog.log.error("ffmpeg/ffprobe not found")
+        QMessageBox.critical(
+            None, "ffmpeg not found",
+            "QuickCut needs ffmpeg and ffprobe, but couldn't find them.\n\n"
+            "Reinstall QuickCut, or install ffmpeg and make sure it's on PATH "
+            "(for example: winget install Gyan.FFmpeg).")
         return 1
+
+    from .main_window import MainWindow, app_icon
+    app.setWindowIcon(app_icon())
     w = MainWindow()
     w.show()
-    if len(sys.argv) > 1 and sys.argv[1].lower().endswith(".json"):
-        from .model import Project
-        w.set_project(Project.load(sys.argv[1]), sys.argv[1])
-    return app.exec()
+    path = project_arg(sys.argv)
+    if path:
+        w.open_project(path, ask_save=False)
+    code = app.exec()
+    applog.log.info("QuickCut exiting (%s)", code)
+    return code
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 
+from .media import ffmpeg_path
 from .model import DIM_FACTOR, FPS, Clip, Project
 
 
@@ -44,7 +45,7 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
     """Return (ffmpeg args, filter script path, total frames)."""
     total = max(1, p.comp_out - p.comp_in)
     W, H = _even(p.width), _even(p.height)
-    args = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
+    args = [ffmpeg_path(), "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
     graph = [f"color=c=black:s={W}x{H}:r={FPS}:d={total / FPS:.6f}[base]"]
     last = "base"
     n = 0

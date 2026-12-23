@@ -24,6 +24,9 @@ quickcut = "quickcut.__main__:main"
 [tool.setuptools]
 packages = ["quickcut"]
 
+[tool.setuptools.package-data]
+quickcut = ["resources/*"]
+
 [tool.setuptools.dynamic]
 version = { attr = "quickcut.__version__" }
 

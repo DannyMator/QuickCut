@@ -5,6 +5,22 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Projects save as **`.qcut`** files. Older `.json` projects still open, and Save As offers to convert them.
+- **File ▸ Open Recent** (up to 10 projects). Missing files are greyed out and removed from the list if opening fails.
+- A project passed on the command line opens on startup (this is what double-clicking a `.qcut` file will use).
+- A menu bar: File, Edit, View, Tools, Help.
+- **Tools ▸ Clear Preview Cache…** and **Preview Cache Limit…** (default 2 GB). The least recently used previews are pruned at startup.
+- **Help ▸ About** shows the version, the ffmpeg version and path, the Qt version, the data folder and license notes.
+- An app icon (window, taskbar, About). `tools/make_icon.py` regenerates it.
+- A log file at `%LOCALAPPDATA%\QuickCut\logs\quickcut.log`, and an error dialog for unexpected crashes that links to the log.
+
+### Changed
+- The preview cache and logs moved to `%LOCALAPPDATA%\QuickCut` (was a `cache/` folder next to the code).
+- Settings are stored as `QuickCut`. Your last-used folders are copied once from the old Clip Composer.
+- File dialogs start in Videos / Documents when no folder has been used yet.
+- QuickCut looks for ffmpeg next to the app first (bundled), then on PATH. The error message explains how to fix it when neither is found.
+
 ## [0.1.0] - 2026-12-23
 First version in its own repository, moved from the Lotus portfolio `_composer` tool.
 

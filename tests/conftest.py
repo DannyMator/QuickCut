@@ -5,10 +5,13 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Keep tests away from the real %LOCALAPPDATA%\QuickCut, registry settings and logs.
+os.environ["QUICKCUT_DATA_DIR"] = tempfile.mkdtemp(prefix="quickcut-test-")
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
@@ -35,9 +38,11 @@ def media(tmp_path_factory):
     """
     if not HAVE_FFMPEG:
         pytest.skip("ffmpeg/ffprobe not on PATH")
-    d = tmp_path_factory.mktemp("media")
-    mp4 = d / "pattern.mp4"
-    gif = d / "loop.gif"
+    # brackets, accents and spaces, like real project folders ("[DONE] Lotus 3D Hero VFX")
+    d = tmp_path_factory.mktemp("media") / "[DONE] Lotús ação clips"
+    d.mkdir()
+    mp4 = d / "pattern ç.mp4"
+    gif = d / "loop [v2].gif"
     run_ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=3",
                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(mp4))
     run_ffmpeg("-f", "lavfi", "-i", "testsrc2=size=200x120:rate=30",

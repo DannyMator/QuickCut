@@ -7,29 +7,69 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
+from . import paths
 from .model import FPS
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE_DIR = os.path.join(ROOT, "cache")
 PROXY_MAX = 960  # longest side of preview frames
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 VIDEO_FILTER = "Video / GIF (*.mp4 *.mov *.m4v *.webm *.mkv *.avi *.gif)"
 
+_EXE = ".exe" if sys.platform == "win32" else ""
+
+
+def _bundle_dirs() -> list[str]:
+    """Folders that may hold a bundled ffmpeg: next to the frozen exe, or in the package."""
+    dirs = []
+    if os.environ.get("QUICKCUT_FFMPEG_DIR"):
+        dirs.append(os.environ["QUICKCUT_FFMPEG_DIR"])
+    if getattr(sys, "frozen", False):
+        dirs += [os.path.join(os.path.dirname(sys.executable), "ffmpeg"),
+                 os.path.join(getattr(sys, "_MEIPASS", ""), "ffmpeg")]
+    dirs.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg"))
+    return dirs
+
+
+def find_tool(name: str) -> str | None:
+    """Path to ffmpeg/ffprobe: the bundled copy first, then whatever is on PATH."""
+    for d in _bundle_dirs():
+        p = os.path.join(d, name + _EXE)
+        if os.path.isfile(p):
+            return p
+    return shutil.which(name)
+
+
+def ffmpeg_path() -> str:
+    return find_tool("ffmpeg") or "ffmpeg"
+
+
+def ffprobe_path() -> str:
+    return find_tool("ffprobe") or "ffprobe"
+
 
 def ffmpeg_ok() -> bool:
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    return bool(find_tool("ffmpeg") and find_tool("ffprobe"))
+
+
+def ffmpeg_version() -> str:
+    try:
+        out = subprocess.run([ffmpeg_path(), "-hide_banner", "-version"], capture_output=True,
+                             text=True, creationflags=NO_WINDOW, timeout=10).stdout
+        return out.splitlines()[0].replace("ffmpeg version ", "") if out else "unknown"
+    except Exception:  # noqa: BLE001
+        return "not found"
 
 
 def probe(path: str) -> dict:
     """Return {w, h, frames} with frames measured in project fps."""
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+        [ffprobe_path(), "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,duration:format=duration",
          "-of", "json", path],
         capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
@@ -74,7 +114,7 @@ class _ProxyJob(QRunnable):
             scale = (f"scale='if(gte(iw,ih),min({PROXY_MAX},iw),-2)'"
                      f":'if(gte(iw,ih),-2,min({PROXY_MAX},ih))':flags=bicubic")
             subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-i", self.path,
+                [ffmpeg_path(), "-v", "error", "-y", "-i", self.path,
                  "-vf", f"fps={FPS},{scale}", "-q:v", "3",
                  "-start_number", "0", os.path.join(self.folder, "%06d.jpg")],
                 capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
@@ -113,11 +153,15 @@ class ProxyManager(QObject):
     def request(self, path: str):
         if path in self.infos or path in self.pending or not os.path.exists(path):
             return
-        folder = os.path.join(CACHE_DIR, _key(path))
+        folder = os.path.join(paths.cache_dir(), _key(path))
         meta = os.path.join(folder, "info.json")
         if os.path.exists(meta):
             with open(meta) as f:
                 self.infos[path] = ProxyInfo(folder, **json.load(f))
+            try:
+                os.utime(folder)   # mark as recently used, so cache pruning keeps it
+            except OSError:
+                pass
             self.ready.emit(path)
             return
         self.pending.add(path)
@@ -133,6 +177,15 @@ class ProxyManager(QObject):
 
     def info(self, path: str) -> ProxyInfo | None:
         return self.infos.get(path)
+
+    def folders_in_use(self) -> set[str]:
+        return {i.folder for i in self.infos.values()}
+
+    def forget(self):
+        """Drop everything loaded (after the cache folder was cleared)."""
+        self.infos.clear()
+        self.cache.clear()
+        self.cache_bytes = 0
 
     def frame(self, path: str, i: int) -> QImage | None:
         info = self.infos.get(path)

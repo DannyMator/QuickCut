@@ -2,7 +2,7 @@
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QFileDialog, QGraphicsSceneMouseEvent, QMessageBox
 
@@ -17,11 +17,9 @@ def qapp():
 @pytest.fixture
 def window(qapp, media, tmp_path, monkeypatch):
     """A MainWindow with one 320x240 clip loaded, isolated from real settings/cache."""
-    from quickcut import main_window, media as media_mod
+    from quickcut import main_window
 
-    monkeypatch.setattr(media_mod, "CACHE_DIR", str(tmp_path / "cache"))
-    ini = str(tmp_path / "settings.ini")
-    monkeypatch.setattr(main_window, "QSettings", lambda *a: QSettings(ini, QSettings.IniFormat))
+    monkeypatch.setenv("QUICKCUT_DATA_DIR", str(tmp_path / "data"))   # fresh settings + cache
     monkeypatch.setattr(QFileDialog, "getOpenFileNames",
                         staticmethod(lambda *a, **k: ([media["mp4"]], "")))
     monkeypatch.setattr(QMessageBox, "question",
@@ -164,13 +162,74 @@ def test_outside_playback_dropdown_and_undo(window):
     assert window.project.clips[0].outside == "hold_dim"
 
 
-def test_save_and_reopen(window, tmp_path):
+def test_save_as_uses_qcut_and_reopens(window, tmp_path, monkeypatch):
     from quickcut.model import Project
     c = window.project.clips[0]
     c.loop = True
     window.edited(True)
-    path = tmp_path / "p.json"
-    window.project_path = str(path)
-    assert window.save_project()
-    assert not window.is_dirty()
-    assert Project.load(str(path)).dumps() == window.project.dumps()
+    target = tmp_path / "Meu projeto [final]"            # no extension typed
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(target), "")))
+    assert window.save_project_as()
+    saved = str(target) + ".qcut"
+    assert window.project_path == saved and not window.is_dirty()
+    assert Project.load(saved).dumps() == window.project.dumps()
+    assert window.recent_files()[0].lower() == saved.lower()
+    # reopening by path (what double-click / Open Recent do)
+    window.new_project()
+    assert window.open_project(saved, ask_save=False)
+    assert window.project.clips[0].loop
+
+
+def test_opens_old_json_projects(window, tmp_path):
+    from quickcut.model import Project
+    old = tmp_path / "legacy.json"
+    Project(clips=list(window.project.clips)).save(str(old))
+    assert window.open_project(str(old), ask_save=False)
+    assert len(window.project.clips) == 1
+
+
+def test_open_missing_file_is_removed_from_recent(window, tmp_path, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "critical", staticmethod(lambda *a, **k: None))
+    ghost = str(tmp_path / "gone.qcut")
+    window.add_recent(ghost)
+    assert not window.open_project(ghost, ask_save=False)
+    assert ghost not in window.recent_files()
+
+
+def test_recent_files_are_unique_and_capped(window, tmp_path):
+    from quickcut.main_window import MAX_RECENT
+    for i in range(MAX_RECENT + 3):
+        window.add_recent(str(tmp_path / f"p{i}.qcut"))
+    window.add_recent(str(tmp_path / "p5.qcut"))
+    items = window.recent_files()
+    assert len(items) == MAX_RECENT
+    assert items[0].endswith("p5.qcut") and sum(i.endswith("p5.qcut") for i in items) == 1
+
+
+def test_cache_lives_in_data_dir_and_clears(window, monkeypatch):
+    from quickcut import paths
+    info = window.proxies.info(window.project.clips[0].path)
+    assert info.folder.startswith(paths.cache_dir())
+    assert paths.cache_size() > 0
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    window.clear_preview_cache()
+    deadline = time.time() + 60
+    while window.proxies.pending and time.time() < deadline:   # rebuilt for the open clip
+        QApplication.processEvents()
+        time.sleep(0.02)
+    assert window.proxies.info(window.project.clips[0].path).count == 90
+
+
+def test_about_dialog(window, monkeypatch):
+    shown = {}
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.setdefault("text", self.text()))
+    window.show_about()
+    from quickcut import __version__
+    assert __version__ in shown["text"]
+
+
+def test_menus_exist(window):
+    titles = [a.text().replace("&", "") for a in window.menuBar().actions()]
+    assert titles == ["File", "Edit", "View", "Tools", "Help"]
+    assert not window.windowIcon().isNull()

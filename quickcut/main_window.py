@@ -3,24 +3,34 @@ from __future__ import annotations
 
 import copy
 import os
-import subprocess
 import uuid
 
-from PySide6.QtCore import QElapsedTimer, QProcess, QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6 import __version__ as PYSIDE_VERSION
+from PySide6.QtCore import QElapsedTimer, QProcess, Qt, QTimer
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QToolBar,
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import __version__, applog, paths
 from . import export as exporter
+from .applog import log
 from .canvas import CanvasView
-from .media import ROOT, VIDEO_FILTER, ProxyManager, probe
+from .media import VIDEO_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe
 from .model import FPS, OUTSIDE_MODES, Clip, Project, fmt_time
 from .timeline import Timeline
 from .widgets import TimeSpin
+
+RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+MAX_RECENT = 10
+
+
+def app_icon() -> QIcon:
+    return QIcon(os.path.join(RESOURCES, "quickcut.ico"))
+
 
 PRESETS = [("1920 × 1080 (16:9)", 1920, 1080), ("1080 × 1080 (1:1)", 1080, 1080),
            ("1080 × 1350 (4:5)", 1080, 1350), ("1080 × 1920 (9:16)", 1080, 1920),
@@ -40,7 +50,9 @@ def spin(lo=-20000, hi=20000, suffix=""):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("LotusVFX", "ClipComposer")
+        self.settings = paths.settings()
+        paths.migrate_old_settings(self.settings)
+        self.setWindowIcon(app_icon())
         self.project = Project()
         self.project_path: str | None = None
         self.t = 0
@@ -68,6 +80,7 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self.set_project(Project(), None)
         self.resize(1600, 950)
+        QTimer.singleShot(2000, self.prune_preview_cache)
 
     # =====================================================================
     # UI construction
@@ -289,22 +302,49 @@ class MainWindow(QMainWindow):
             self.addAction(a)
             return a
 
-        tb.addAction(act("New", "Ctrl+N", self.new_project))
-        tb.addAction(act("Open…", "Ctrl+O", self.open_project))
-        tb.addAction(act("Save", "Ctrl+S", self.save_project))
-        tb.addAction(act("Save As…", "Ctrl+Shift+S", self.save_project_as))
-        tb.addSeparator()
-        tb.addAction(act("Undo", "Ctrl+Z", self.undo))
-        tb.addAction(act("Redo", "Ctrl+Y", self.redo))
+        a_new = act("New", "Ctrl+N", self.new_project)
+        a_open = act("Open…", "Ctrl+O", lambda: self.open_project())
+        a_save = act("Save", "Ctrl+S", self.save_project)
+        a_save_as = act("Save As…", "Ctrl+Shift+S", self.save_project_as)
+        a_undo = act("Undo", "Ctrl+Z", self.undo)
+        a_redo = act("Redo", "Ctrl+Y", self.redo)
         act("Redo", "Ctrl+Shift+Z", self.redo)
-        tb.addSeparator()
-        tb.addAction(act("Add Clips…", "Ctrl+I", self.add_clips))
-        tb.addAction(act("Duplicate", "Ctrl+D", self.duplicate_clip))
-        tb.addAction(act("Fit View", "F", lambda: self.canvas.fit()))
-        tb.addSeparator()
-        a = act("Export MP4…", "Ctrl+E", self.export)
-        tb.addAction(a)
-        tb.widgetForAction(a).setStyleSheet("font-weight:bold; color:#7fd0ff")
+        a_add = act("Add Clips…", "Ctrl+I", self.add_clips)
+        a_dup = act("Duplicate", "Ctrl+D", self.duplicate_clip)
+        a_fit = act("Fit View", "F", lambda: self.canvas.fit())
+        a_export = act("Export MP4…", "Ctrl+E", self.export)
+
+        for a in (a_new, a_open, a_save, a_save_as, None, a_undo, a_redo, None,
+                  a_add, a_dup, a_fit, None, a_export):
+            tb.addSeparator() if a is None else tb.addAction(a)
+        tb.widgetForAction(a_export).setStyleSheet("font-weight:bold; color:#7fd0ff")
+
+        # menu bar
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        m.addActions([a_new, a_open])
+        self.recent_menu = m.addMenu("Open &Recent")
+        self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
+        m.addSeparator()
+        m.addActions([a_save, a_save_as])
+        m.addSeparator()
+        m.addAction(a_export)
+        m.addSeparator()
+        m.addAction("E&xit", self.close)
+        m = mb.addMenu("&Edit")
+        m.addActions([a_undo, a_redo])
+        m.addSeparator()
+        m.addActions([a_add, a_dup])
+        m.addAction("Remove Clip", self.remove_clip)
+        m = mb.addMenu("&View")
+        m.addAction(a_fit)
+        m = mb.addMenu("&Tools")
+        m.addAction("Clear Preview Cache…", self.clear_preview_cache)
+        m.addAction("Preview Cache Limit…", self.set_cache_limit)
+        m.addSeparator()
+        m.addAction("Open Log Folder", lambda: applog.open_folder(paths.log_dir()))
+        m = mb.addMenu("&Help")
+        m.addAction(f"&About {paths.APP_NAME}", self.show_about)
 
         for key, fn in (("Space", self.toggle_play), ("Left", lambda: self.step(-1)),
                         ("Right", lambda: self.step(1)), ("Shift+Left", lambda: self.step(-10)),
@@ -431,6 +471,7 @@ class MainWindow(QMainWindow):
         self.update_status()
 
     def on_proxy_failed(self, path: str, msg: str):
+        log.warning("Preview failed for %s: %s", path, msg)
         QMessageBox.warning(self, "Preview failed",
                             f"Couldn't build a preview for:\n{path}\n\n{msg}")
         self.update_status()
@@ -503,17 +544,18 @@ class MainWindow(QMainWindow):
     # Clip operations
     # =====================================================================
     def add_clips(self):
-        start_dir = self.settings.value("clip_dir", os.path.dirname(ROOT))
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, VIDEO_FILTER)
-        if not paths:
+        start_dir = paths.last_dir(self.settings, "clip_dir", "clips")
+        files, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, VIDEO_FILTER)
+        if not files:
             return
-        self.settings.setValue("clip_dir", os.path.dirname(paths[0]))
+        self.settings.setValue("clip_dir", os.path.dirname(files[0]))
         W, H = self.project.width, self.project.height
         last = None
-        for path in paths:
+        for path in files:
             try:
                 m = probe(path)
             except Exception as e:  # noqa: BLE001
+                log.warning("Can't read clip %s: %s", path, e)
                 QMessageBox.warning(self, "Can't read clip", f"{path}\n\n{e}")
                 continue
             k = min(1.0, W / m["w"], H / m["h"])
@@ -806,46 +848,150 @@ class MainWindow(QMainWindow):
         if self.maybe_save():
             self.set_project(Project(), None)
 
-    def open_project(self):
-        if not self.maybe_save():
-            return
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open project", self.settings.value("project_dir", ROOT),
-            "QuickCut project (*.json)")
+    def open_project(self, path: str | None = None, ask_save: bool = True) -> bool:
+        """Open a .qcut (or older .json) project; asks for a file when path is None."""
+        if ask_save and not self.maybe_save():
+            return False
         if not path:
-            return
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open project", paths.last_dir(self.settings, "project_dir", "projects"),
+                paths.PROJECT_FILTER)
+            if not path:
+                return False
         try:
             p = Project.load(path)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "Open failed", str(e))
-            return
+            log.exception("Opening %s failed", path)
+            QMessageBox.critical(self, "Open failed", f"{path}\n\n{e}")
+            self.remove_recent(path)
+            return False
         missing = [c.path for c in p.clips if not os.path.exists(c.path)]
         if missing:
+            log.warning("Missing clips in %s: %s", path, missing)
             QMessageBox.warning(self, "Missing clips", "These files weren't found:\n\n"
                                 + "\n".join(missing))
         self.settings.setValue("project_dir", os.path.dirname(path))
+        self.add_recent(path)
         self.set_project(p, path)
+        log.info("Opened %s", path)
+        return True
 
     def save_project(self) -> bool:
         if not self.project_path:
             return self.save_project_as()
         self.commit()
-        self.project.save(self.project_path)
+        try:
+            self.project.save(self.project_path)
+        except OSError as e:
+            log.exception("Saving %s failed", self.project_path)
+            QMessageBox.critical(self, "Save failed", f"{self.project_path}\n\n{e}")
+            return False
         self.saved_state = self.project.dumps()
+        self.add_recent(self.project_path)
         self.update_title()
         return True
 
     def save_project_as(self) -> bool:
+        start = paths.last_dir(self.settings, "project_dir", "projects")
+        if self.project_path:   # older .json projects are offered as .qcut
+            name = os.path.splitext(os.path.basename(self.project_path))[0]
+            start = os.path.join(os.path.dirname(self.project_path), name + paths.PROJECT_EXT)
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save project", self.settings.value("project_dir", ROOT),
-            "QuickCut project (*.json)")
+            self, "Save project", start, f"QuickCut project (*{paths.PROJECT_EXT})")
         if not path:
             return False
-        if not path.lower().endswith(".json"):
-            path += ".json"
+        if not path.lower().endswith(paths.PROJECT_EXT):
+            path = os.path.splitext(path)[0] + paths.PROJECT_EXT
         self.settings.setValue("project_dir", os.path.dirname(path))
         self.project_path = path
         return self.save_project()
+
+    # ---- recent files ----------------------------------------------------
+    def recent_files(self) -> list[str]:
+        v = self.settings.value("recent_files", [])
+        if isinstance(v, str):
+            v = [v]
+        return [p for p in (v or []) if p]
+
+    def add_recent(self, path: str):
+        path = os.path.normpath(os.path.abspath(path))
+        items = [p for p in self.recent_files() if os.path.normcase(p) != os.path.normcase(path)]
+        self.settings.setValue("recent_files", [path] + items[:MAX_RECENT - 1])
+
+    def remove_recent(self, path: str):
+        n = os.path.normcase(os.path.normpath(path))
+        self.settings.setValue("recent_files", [p for p in self.recent_files()
+                                                if os.path.normcase(p) != n])
+
+    def fill_recent_menu(self):
+        m = self.recent_menu
+        m.clear()
+        items = self.recent_files()
+        for i, p in enumerate(items, 1):
+            a = m.addAction(f"&{i % 10}  {os.path.basename(p)}", lambda p=p: self.open_project(p))
+            a.setToolTip(p)
+            a.setEnabled(os.path.exists(p))
+        if items:
+            m.addSeparator()
+            m.addAction("Clear List", lambda: self.settings.setValue("recent_files", []))
+        else:
+            m.addAction("(none)").setEnabled(False)
+
+    # ---- preview cache ---------------------------------------------------
+    def cache_limit_bytes(self) -> int:
+        gb = float(self.settings.value("cache_limit_gb", paths.DEFAULT_CACHE_LIMIT_GB))
+        return int(gb * 1024 ** 3)
+
+    def prune_preview_cache(self):
+        try:
+            freed = paths.prune_cache(self.cache_limit_bytes(), self.proxies.folders_in_use())
+            if freed:
+                log.info("Pruned %s of old previews", paths.fmt_bytes(freed))
+        except OSError:
+            log.exception("Pruning the preview cache failed")
+
+    def clear_preview_cache(self):
+        size = paths.cache_size()
+        r = QMessageBox.question(
+            self, "Clear preview cache",
+            f"Delete all preview frames ({paths.fmt_bytes(size)})?\n\n"
+            "Your clips and projects aren't touched; previews are rebuilt when needed.")
+        if r != QMessageBox.Yes:
+            return
+        self.stop()
+        freed = paths.clear_cache()
+        self.proxies.forget()
+        log.info("Cleared preview cache (%s)", paths.fmt_bytes(freed))
+        for c in self.project.clips:
+            self.proxies.request(c.path)
+        self.update_status()
+        self.edited(False)
+
+    def set_cache_limit(self):
+        gb, ok = QInputDialog.getDouble(
+            self, "Preview cache limit",
+            f"Keep at most this much preview data (now using "
+            f"{paths.fmt_bytes(paths.cache_size())}).\nOlder previews are deleted first.",
+            self.cache_limit_bytes() / 1024 ** 3, 0.5, 100.0, 1)
+        if ok:
+            self.settings.setValue("cache_limit_gb", gb)
+            self.prune_preview_cache()
+
+    # ---- about -----------------------------------------------------------
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(f"About {paths.APP_NAME}")
+        box.setIconPixmap(app_icon().pixmap(64, 64))
+        box.setText(f"<h3>{paths.APP_NAME} {__version__}</h3>"
+                    "Compose video and GIF clips on one canvas and export an MP4.")
+        box.setInformativeText(
+            f"<p><b>ffmpeg</b> {ffmpeg_version()}<br><span style='color:#999'>{ffmpeg_path()}</span></p>"
+            f"<p><b>PySide6 / Qt</b> {PYSIDE_VERSION}</p>"
+            f"<p><b>Data folder</b><br><span style='color:#999'>{paths.data_dir()}</span></p>"
+            "<p style='color:#999'>QuickCut uses FFmpeg (GPL; ffmpeg.org) and Qt for Python "
+            "(LGPL; qt.io), each under its own license.</p>")
+        box.addButton(QMessageBox.Ok)
+        box.exec()
 
     def closeEvent(self, e):
         if self.maybe_save():
@@ -864,7 +1010,7 @@ class MainWindow(QMainWindow):
         self.stop()
         default_name = (os.path.splitext(os.path.basename(self.project_path))[0]
                         if self.project_path else "composition") + ".mp4"
-        start = os.path.join(self.settings.value("export_dir", os.path.dirname(ROOT)), default_name)
+        start = os.path.join(paths.last_dir(self.settings, "export_dir", "export"), default_name)
         out, _ = QFileDialog.getSaveFileName(self, "Export MP4", start, "MP4 video (*.mp4)")
         if not out:
             return
@@ -910,8 +1056,11 @@ class MainWindow(QMainWindow):
                     pass
                 return
             if code != 0:
+                log.error("Export to %s failed (code %s):\nargs=%s\n%s", out, code, args,
+                          "".join(err)[-4000:])
                 QMessageBox.critical(self, "Export failed", "".join(err)[-2500:])
                 return
+            log.info("Exported %s (%d frames)", out, total)
             box = QMessageBox(self)
             box.setWindowTitle("Export finished")
             box.setText(f"Saved {os.path.basename(out)}\n"
@@ -920,7 +1069,7 @@ class MainWindow(QMainWindow):
             box.addButton(QMessageBox.Close)
             box.exec()
             if box.clickedButton() is open_btn:
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(out)])
+                applog.open_folder(out, select=True)
 
         proc.readyReadStandardOutput.connect(on_out)
         proc.readyReadStandardError.connect(on_err)

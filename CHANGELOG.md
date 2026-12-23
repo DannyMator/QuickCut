@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
 ### Added
 - **Update notice.** A few seconds after startup QuickCut checks for a newer version in the background. If there is one, a bar above the editor offers **Download**, **What's New** and **Skip This Version**. Nothing is downloaded or installed without you.
 - **Help ▸ Check for Updates…** and **Help ▸ Check for Updates on Startup** (on by default).

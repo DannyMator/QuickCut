@@ -70,7 +70,9 @@ jobs:
         shell: pwsh
         run: |
           $v = "${{ github.ref_name }}".TrimStart("v")
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           python tools/release.py notes $v | Out-File -Encoding utf8 build\notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh release create "${{ github.ref_name }}" `
             "${{ steps.out.outputs.setup }}" "${{ steps.out.outputs.setup }}.sha256" `
             --title "QuickCut $v" --notes-file build\notes.md --latest

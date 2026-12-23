@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 
 import pytest
@@ -52,3 +53,12 @@ def test_current_version_and_check(capsys):
 def test_real_changelog_has_unreleased_section():
     with open(release.CHANGELOG, encoding="utf-8") as f:
         assert "## [Unreleased]" in f.read()
+
+
+def test_notes_print_as_utf8_when_piped():
+    """Regression: 0.3.0's GitHub Release had no notes, because "▸" isn't in cp1252."""
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    script = os.path.join(release.ROOT, "tools", "release.py")
+    r = subprocess.run([sys.executable, script, "notes", "0.3.0"], capture_output=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "Help ▸ Check for Updates" in r.stdout.decode("utf-8")

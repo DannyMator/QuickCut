@@ -85,6 +85,9 @@ def main(argv: list[str]) -> int:
     if cmd == "bump":
         bump(arg)
     elif cmd == "notes":
+        # Windows defaults piped output to cp1252, which can't encode characters like "▸"
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         print(section(_read(CHANGELOG), arg.lstrip("v")))
     else:
         v = current_version()

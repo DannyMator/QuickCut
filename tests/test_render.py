@@ -1,7 +1,7 @@
 """Real ffmpeg renders, checked pixel by pixel."""
 import pytest
 
-from conftest import frame_count, region_luma
+from conftest import frame_count, region_luma, run_ffmpeg
 from quickcut.model import Clip, Project
 
 pytestmark = pytest.mark.ffmpeg
@@ -29,6 +29,20 @@ def test_probe(media):
     gif = probe(media["gif"])
     assert (gif["w"], gif["h"]) == (200, 120)
     assert abs(gif["frames"] - 43) <= 2   # GIF delays are rounded to 10 ms
+
+
+@pytest.mark.parametrize("turn, size", [(90, (240, 320)), (-90, (240, 320)), (180, (320, 240))])
+def test_rotated_phone_video(media, render, tmp_path, turn, size):
+    """Phones store video sideways plus a rotation; ffmpeg turns it upright when decoding."""
+    from quickcut.media import probe
+    path = str(tmp_path / "phone.mp4")
+    run_ffmpeg("-display_rotation", str(turn), "-i", media["mp4"], "-c", "copy", path)
+    m = probe(path)
+    assert (m["w"], m["h"], m["frames"]) == (*size, 90)
+    w, h = size
+    out, _ = render(Project(width=w, height=h, comp_auto=False, comp_out=5, clips=[
+        Clip(path=path, src_w=w, src_h=h, src_frames=90, w=w, h=h, trim_out=90)]))
+    assert all(v > BLACK for v in region_luma(out, w, h, 0, 0))
 
 
 def test_looped_gif_has_no_black_frames(media, render):

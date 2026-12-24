@@ -18,7 +18,7 @@ class TimeSpin(QSpinBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setRange(0, FPS * 60 * 60)
+        self.setRange(0, FPS * 60 * 60 * 24)
         self.setKeyboardTracking(False)
         self.setAccelerated(True)
 
@@ -103,7 +103,7 @@ SHORTCUTS = [
     [("Timeline", [
         ("Drag a clip sideways", "Change when it starts"),
         ("Drag a clip or its name up/down", "Change its layer"),
-        ("Drag a clip's ends", "Trim it"),
+        ("Drag a clip's ends", "Trim it, or change how long an image shows"),
         ("Alt while dragging", "Turn off snapping"),
         ("Checkbox by the name", "Turn the track on or off"),
         ("Wheel", "Zoom at the mouse"),
@@ -120,6 +120,8 @@ SHORTCUTS = [
      ]),
      ("Editing", [
         ("Ctrl + I", "Add clips"),
+        ("Drop files on the window", "Add them, starting at 0"),
+        ("Drop files on the timeline", "Add them, starting at the mouse"),
         ("Ctrl + D", "Duplicate the selected clip"),
         ("Delete", "Remove the selected clip"),
         ("Ctrl + Z", "Undo"),

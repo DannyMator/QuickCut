@@ -5,6 +5,18 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- **Images as clips.** Add PNG, JPEG, WebP, BMP or TIFF files next to videos and GIFs. An image starts at 5 seconds and can be made as long as you like: drag either end of its bar, or set **Duration** in the Clip panel. Transparency is kept, and photos show upright. Before and After offer Hidden, Show image, or Show image dimmed.
+- **Drag and drop from File Explorer.** Drop any number of files on the window to add them all. On the timeline they start at the mouse (a green line shows where); anywhere else they start at 0. Dropping a folder adds the videos and images directly inside it, and dropping a `.qcut` project opens it.
+
+### Changed
+- Files that can't be added are listed in one message instead of one message each.
+- Time fields accept up to 24 hours (was 1 hour).
+- Projects that contain images need this version; 0.4.0 and older cut each image to a single frame.
+
+### Fixed
+- Phone videos stored with a rotation (most portrait recordings) were read with width and height swapped, so they looked stretched and couldn't be exported. In existing projects, remove such a clip and add it again.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

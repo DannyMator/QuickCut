@@ -14,12 +14,26 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
 from . import paths
-from .model import FPS
+from .model import FPS, IMAGE_EXTS, is_image
 
 PROXY_MAX = 960  # longest side of preview frames
+STILL_MAX = 1920  # the same for images, which are a single frame
+# Scale images with premultiplied alpha, or the (often black) colour stored in transparent
+# pixels bleeds into the visible edge.
+PREMULTIPLY = "format=gbrap,premultiply=inplace=1"
+UNPREMULTIPLY = "unpremultiply=inplace=1"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-VIDEO_FILTER = "Video / GIF (*.mp4 *.mov *.m4v *.webm *.mkv *.avi *.gif)"
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".gif")
+MEDIA_EXTS = VIDEO_EXTS + IMAGE_EXTS
+
+
+def _pattern(exts) -> str:
+    return " ".join(f"*{e}" for e in exts)
+
+
+MEDIA_FILTER = (f"Videos, GIFs and images ({_pattern(MEDIA_EXTS)});;"
+                f"Videos and GIFs ({_pattern(VIDEO_EXTS)});;Images ({_pattern(IMAGE_EXTS)})")
 
 _EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -67,10 +81,12 @@ def ffmpeg_version() -> str:
 
 
 def probe(path: str) -> dict:
-    """Return {w, h, frames} with frames measured in project fps."""
+    """Return {w, h, frames} with frames measured in project fps (images: 1)."""
+    if is_image(path):
+        return _probe_image(path)
     out = subprocess.run(
         [ffprobe_path(), "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height,duration:format=duration",
+         "-show_entries", "stream=width,height,duration:stream_side_data=rotation:format=duration",
          "-of", "json", path],
         capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
     ).stdout
@@ -78,8 +94,31 @@ def probe(path: str) -> dict:
     st = d["streams"][0]
     dur = st.get("duration") or d.get("format", {}).get("duration") or 0
     dur = float(dur) if dur not in ("N/A", None) else 0.0
-    return {"w": int(st["width"]), "h": int(st["height"]),
-            "frames": max(1, round(dur * FPS))}
+    w, h = _upright(int(st["width"]), int(st["height"]), st.get("side_data_list", []))
+    return {"w": w, "h": h, "frames": max(1, round(dur * FPS))}
+
+
+def _upright(w: int, h: int, side_data: list[dict]) -> tuple[int, int]:
+    """The size after ffmpeg turns a sideways recording or photo upright, which it does when
+    decoding; ffprobe reports the size as stored."""
+    turn = next((s["rotation"] for s in side_data if "rotation" in s), 0)
+    return (h, w) if round(abs(turn)) % 180 == 90 else (w, h)
+
+
+def _probe_image(path: str) -> dict:
+    out = subprocess.run(
+        [ffprobe_path(), "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+         "-show_entries", "stream=width,height:frame=width:frame_side_data=rotation",
+         "-of", "json", path],
+        capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
+    ).stdout
+    d = json.loads(out)
+    st = d["streams"][0]
+    w, h = int(st["width"]), int(st["height"])
+    if not (w and h and d.get("frames")):
+        raise RuntimeError("The image can't be decoded.")
+    w, h = _upright(w, h, d["frames"][0].get("side_data_list", []))
+    return {"w": w, "h": h, "frames": 1}
 
 
 def _key(path: str) -> str:
@@ -89,12 +128,12 @@ def _key(path: str) -> str:
 
 
 class ProxyInfo:
-    def __init__(self, folder: str, count: int, w: int, h: int):
-        self.folder, self.count, self.w, self.h = folder, count, w, h
+    def __init__(self, folder: str, count: int, w: int, h: int, ext: str = "jpg"):
+        self.folder, self.count, self.w, self.h, self.ext = folder, count, w, h, ext
 
     def frame_path(self, i: int) -> str:
         i = min(max(i, 0), self.count - 1)
-        return os.path.join(self.folder, f"{i:06d}.jpg")
+        return os.path.join(self.folder, f"{i:06d}.{self.ext}")
 
 
 class _Signals(QObject):
@@ -109,21 +148,28 @@ class _ProxyJob(QRunnable):
     def run(self):
         try:
             os.makedirs(self.folder, exist_ok=True)
-            for f in glob.glob(os.path.join(self.folder, "*.jpg")):
+            # images keep their transparency, so their one frame is a PNG
+            still = is_image(self.path)
+            ext, limit = ("png", STILL_MAX) if still else ("jpg", PROXY_MAX)
+            frames = os.path.join(glob.escape(self.folder), f"*.{ext}")
+            for f in glob.glob(frames):
                 os.remove(f)
-            scale = (f"scale='if(gte(iw,ih),min({PROXY_MAX},iw),-2)'"
-                     f":'if(gte(iw,ih),-2,min({PROXY_MAX},ih))':flags=bicubic")
+            scale = (f"scale='if(gte(iw,ih),min({limit},iw),-2)'"
+                     f":'if(gte(iw,ih),-2,min({limit},ih))':flags=bicubic")
+            chain, opts = f"fps={FPS},{scale}", ["-q:v", "3"]
+            if still:
+                chain, opts = f"{PREMULTIPLY},{scale},{UNPREMULTIPLY},format=rgba", ["-frames:v", "1"]
             subprocess.run(
                 [ffmpeg_path(), "-v", "error", "-y", "-i", self.path,
-                 "-vf", f"fps={FPS},{scale}", "-q:v", "3",
-                 "-start_number", "0", os.path.join(self.folder, "%06d.jpg")],
+                 "-vf", chain, *opts,
+                 "-start_number", "0", os.path.join(self.folder, f"%06d.{ext}")],
                 capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
             )
-            count = len(glob.glob(os.path.join(self.folder, "*.jpg")))
+            count = len(glob.glob(frames))
             if count == 0:
                 raise RuntimeError("ffmpeg produced no frames")
-            img = QImage(os.path.join(self.folder, "000000.jpg"))
-            info = {"count": count, "w": img.width(), "h": img.height()}
+            img = QImage(os.path.join(self.folder, f"000000.{ext}"))
+            info = {"count": count, "w": img.width(), "h": img.height(), "ext": ext}
             with open(os.path.join(self.folder, "info.json"), "w") as f:
                 json.dump(info, f)
             self.signals.done.emit(self.path, ProxyInfo(self.folder, **info))

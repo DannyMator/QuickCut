@@ -32,6 +32,7 @@ COL_HIDDEN = QColor(90, 90, 90)
 COL_CUT = QColor(66, 66, 70)      # trimmed-away part of the source
 COL_PLAY = QColor(240, 70, 70)
 COL_COMP = QColor(255, 190, 40)
+COL_DROP = QColor(120, 230, 140)
 
 
 class Timeline(QWidget):
@@ -47,6 +48,7 @@ class Timeline(QWidget):
         self.playhead = 0
         self.selected_id = None
         self.drag = None
+        self.drop_at = None    # frame where dragged-in files would start
         self.pan_x = None      # mouse x of the last middle-drag step
         self.view0 = 0.0
         self.span = FPS * 10.0
@@ -221,6 +223,17 @@ class Timeline(QWidget):
             p.drawLine(int(x), top, int(x), H)
             p.drawPolygon(QPolygonF([QPointF(x, 2), QPointF(x, 14), QPointF(x + 8 * d, 2)]))
 
+        # where dragged-in files would start
+        if self.drop_at is not None:
+            x = self.fx(self.drop_at)
+            p.setPen(QPen(COL_DROP, 2))
+            p.drawLine(QPointF(x, 0), QPointF(x, H))
+            text = fmt_time(self.drop_at)
+            tag = QRectF(x, 2, p.fontMetrics().horizontalAdvance(text) + 12, RULER_H - 6)
+            p.fillRect(tag, COL_DROP)
+            p.setPen(QColor(20, 20, 20))
+            p.drawText(tag, Qt.AlignCenter, text)
+
         # playhead
         x = self.fx(self.playhead)
         p.setPen(QPen(COL_PLAY, 1.5))
@@ -266,6 +279,18 @@ class Timeline(QWidget):
                 targets += [c.start, c.end()]
         best = min(targets, key=lambda t: abs(t - f))
         return best if abs(best - f) <= tol else f
+
+    # ---- files dragged in from outside (the main window handles the drop) ----
+    def drop_frame(self, pos) -> int | None:
+        """Frame where files dropped at pos start, or None when not over the tracks."""
+        if not LABEL_W <= pos.x() < self.width():
+            return None
+        return max(0, self._snap(self.xf(pos.x())))
+
+    def show_drop(self, f: int | None):
+        if f != self.drop_at:
+            self.drop_at = f
+            self.update()
 
     def wheelEvent(self, e):
         d = e.angleDelta()
@@ -368,14 +393,16 @@ class Timeline(QWidget):
         elif d["kind"] == "trim_in":
             nf = d["start"] + df if free else self._snap(d["start"] + df, c)
             delta = nf - d["start"]
-            delta = max(delta, -d["tin"], -d["start"])          # can't go before source / 0
+            delta = max(delta, -d["start"])                      # can't go before 0
+            if not c.is_still:
+                delta = max(delta, -d["tin"])                    # or before the source
             delta = min(delta, d["tout"] - d["tin"] - 1)         # keep >= 1 frame
-            c.trim_in = d["tin"] + delta
+            c.set_trim(d["tin"] + delta, d["tout"])
             c.start = d["start"] + delta
         elif d["kind"] == "trim_out":
             end0 = d["start"] + (d["tout"] - d["tin"])
             nf = end0 + df if free else self._snap(end0 + df, c)
-            c.trim_out = min(max(c.trim_in + 1, d["tout"] + (nf - end0)), c.src_frames)
+            c.set_trim(c.trim_in, d["tout"] + (nf - end0))
         d["moved"] = True
         if d["kind"] != "out" and p.comp_auto:
             p.refresh_auto()

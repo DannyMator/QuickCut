@@ -7,6 +7,12 @@ import uuid
 from dataclasses import dataclass, field, asdict
 
 FPS = 30
+STILL_FRAMES = FPS * 5     # length of a newly added image
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff")
+
+
+def is_image(path: str) -> bool:
+    return path.lower().endswith(IMAGE_EXTS)
 
 
 @dataclass
@@ -14,7 +20,7 @@ class Clip:
     path: str
     src_w: int
     src_h: int
-    src_frames: int            # length of the source in project frames
+    src_frames: int            # length of the source in project frames (images: 1, unused)
     x: float = 0.0             # canvas position of the cropped region (top-left)
     y: float = 0.0
     w: float = 0.0             # displayed size of the cropped region on canvas
@@ -36,6 +42,11 @@ class Clip:
         return os.path.basename(self.path)
 
     @property
+    def is_still(self) -> bool:
+        """An image: trim_in stays 0 and trim_out is its length, with no upper limit."""
+        return is_image(self.path)
+
+    @property
     def crop_w(self) -> int:
         return max(1, self.src_w - self.crop_l - self.crop_r)
 
@@ -50,7 +61,16 @@ class Clip:
     @property
     def is_cut(self) -> bool:
         """True when only part of the source plays."""
-        return self.trim_in > 0 or self.trim_out < self.src_frames
+        return not self.is_still and (self.trim_in > 0 or self.trim_out < self.src_frames)
+
+    def set_trim(self, trim_in: int, trim_out: int):
+        """Set both trim points, kept inside the source and at least a frame apart."""
+        if self.is_still:
+            trim_in, trim_out = 0, trim_out - trim_in
+        else:
+            trim_in = min(max(0, trim_in), self.src_frames - 1)
+            trim_out = min(trim_out, self.src_frames)
+        self.trim_in, self.trim_out = trim_in, max(trim_out, trim_in + 1)
 
     @property
     def length(self) -> int:
@@ -104,6 +124,11 @@ AFTER_MODES = {
     "hold": "Hold last frame",
     "hold_dim": "Hold last frame, dimmed",
     "loop": "Loop until comp end",
+}
+STILL_MODES = {            # images, both before and after
+    "hidden": "Hidden",
+    "hold": "Show image",
+    "hold_dim": "Show image, dimmed",
 }
 HOLD_MODES = ("hold", "hold_dim")
 DIM_FACTOR = 0.5   # "dimmed" = 50% black over the frame

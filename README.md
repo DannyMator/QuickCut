@@ -1,6 +1,6 @@
 # QuickCut
 
-QuickCut is a small Windows desktop app for laying out several video and GIF clips on one canvas, trimming and looping them on a timeline, and exporting a single MP4. It's built with Python + PySide6 (Qt), and exports with ffmpeg.
+QuickCut is a small Windows desktop app for laying out several video, GIF and image clips on one canvas, trimming and looping them on a timeline, and exporting a single MP4. It's built with Python + PySide6 (Qt), and exports with ffmpeg.
 
 See [SCOPE.md](SCOPE.md) for the plan to turn it into an installable app, and [CHANGELOG.md](CHANGELOG.md) for versions.
 
@@ -111,7 +111,8 @@ Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the ve
 
 | Action | How |
 |---|---|
-| Add clips | **Add Clips…** (Ctrl+I). MP4 and GIF work; GIFs start set to loop. |
+| Add clips | **Add Clips…** (Ctrl+I), or drop files from File Explorer on the window. Dropped on the timeline, they start at the mouse; elsewhere at 0. A dropped folder adds the files directly inside it, and a dropped `.qcut` opens. GIFs start set to loop. |
+| Images | PNG, JPEG, WebP, BMP and TIFF, with transparency. They start at 5 s; drag either end of the bar or set **Duration** to any length. **Outside playback** can show the image, or a dimmed version, before and after. |
 | Move | Drag the clip. Clips snap to canvas edges, the canvas centre and other clips (**Alt** = no snap). |
 | Resize | Drag a **blue corner**. Aspect ratio is locked; **Shift** = free. |
 | Mask / crop | Drag an **orange edge**. |

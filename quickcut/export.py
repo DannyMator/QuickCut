@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 
-from .media import ffmpeg_path
+from .media import PREMULTIPLY, UNPREMULTIPLY, ffmpeg_path
 from .model import DIM_FACTOR, FPS, HOLD_MODES, Clip, Project
 
 
@@ -52,22 +52,33 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
         look = (f"crop={cw}:{ch}:{c.crop_l}:{c.crop_t}:exact=1,"
                 f"scale={ow}:{oh}:flags=lanczos")
         segments = []
-        for src_a, length, off in occurrences(c, p.comp_in, p.comp_out):
+        k = 1 - DIM_FACTOR
+        dim = f",colorchannelmixer=rr={k}:gg={k}:bb={k}"
+        plays = list(occurrences(c, p.comp_in, p.comp_out))
+        held = list(holds(c, p.comp_in, p.comp_out))
+        if c.is_still:
+            # one decoded frame, repeated for as long as it shows
+            spans = [(length, off, False) for _, length, off in plays]
+            spans += [(length, off, dimmed) for _, length, off, dimmed in held]
+            plays = held = []
+            for length, off, dimmed in spans:
+                segments.append(([], f"trim=end_frame=1,{PREMULTIPLY},{look},{UNPREMULTIPLY}"
+                                     f"{dim if dimmed else ''},"
+                                     f"loop=loop={length - 1}:size=1:start=0", off))
+        for src_a, length, off in plays:
             # decode a little extra, then cut to exactly `length` frames; clone the last
             # frame if the source comes up short (GIF delays don't align with 1/30 s)
             segments.append((["-ss", f"{src_a / FPS:.6f}", "-t", f"{(length + 2) / FPS:.6f}"],
                              f"fps={FPS},format=rgb24,tpad=stop_mode=clone:stop=3,"
                              f"trim=end_frame={length},{look}", off))
-        for src, length, off, dimmed in holds(c, p.comp_in, p.comp_out):
+        for src, length, off, dimmed in held:
             # grab one frame (seek half a frame early so the last frame is never missed)
             # and repeat it for the held span
-            k = 1 - DIM_FACTOR
-            dim = f",colorchannelmixer=rr={k}:gg={k}:bb={k}" if dimmed else ""
             ss = max(0.0, (src - 0.5) / FPS)
             segments.append((["-ss", f"{ss:.6f}", "-t", f"{3 / FPS:.6f}"],
                              f"fps={FPS},format=rgb24,trim=end_frame=1,"
                              f"loop=loop={length - 1}:size=1:start=0,"
-                             f"{look}{dim}", off))
+                             f"{look}{dim if dimmed else ''}", off))
         for in_args, chain, off in segments:
             args += in_args + ["-i", c.path]
             # timestamps in whole frames (timebase 1/FPS): N-th frame lands exactly at

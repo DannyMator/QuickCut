@@ -9,8 +9,9 @@ from PySide6 import __version__ as PYSIDE_VERSION
 from PySide6.QtCore import QElapsedTimer, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox,
     QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -19,8 +20,10 @@ from . import __version__, applog, paths, updates
 from . import export as exporter
 from .applog import log
 from .canvas import CanvasView
-from .media import VIDEO_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe
-from .model import AFTER_MODES, BEFORE_MODES, FPS, Clip, Project, fmt_time
+from .media import MEDIA_EXTS, MEDIA_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe
+from .model import (
+    AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, STILL_MODES, Clip, Project, fmt_time, is_image,
+)
 from .timeline import Timeline
 from .widgets import ShortcutsDialog, TimeSpin, UpdateBar
 
@@ -85,6 +88,9 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_actions()
+        self.setAcceptDrops(True)
+        for w in self.findChildren(QLineEdit):   # or fields would take dropped files as text
+            w.setAcceptDrops(False)
         self.set_project(Project(), None)
         self.resize(1600, 950)
         QTimer.singleShot(2000, self.prune_preview_cache)
@@ -147,7 +153,7 @@ class MainWindow(QMainWindow):
         pv.addWidget(comp)
 
         self.clip_box = QGroupBox("Clip")
-        f = QFormLayout(self.clip_box)
+        self.clip_form = f = QFormLayout(self.clip_box)
         self.lbl_name = QLabel()
         self.lbl_name.setWordWrap(True)
         f.addRow(self.lbl_name)
@@ -202,21 +208,20 @@ class MainWindow(QMainWindow):
         f.addRow("Length", self.lbl_len)
         f.addRow(QLabel("Outside playback"))
         self.cmb_before, self.cmb_after = QComboBox(), QComboBox()
-        for cmb, modes, label, tip in (
-                (self.cmb_before, BEFORE_MODES, "   Before",
+        for cmb, label, tip in (
+                (self.cmb_before, "   Before",
                  "What the clip shows before it starts:\nHidden: nothing.\n"
                  "Hold first frame: freeze on the trim in frame.\n"
                  "Dimmed: the same freeze with a 50% black overlay."),
-                (self.cmb_after, AFTER_MODES, "   After",
+                (self.cmb_after, "   After",
                  "What the clip shows after it ends:\nHidden: nothing.\n"
                  "Hold last frame: freeze on the trim out frame.\n"
                  "Dimmed: the same freeze with a 50% black overlay.\n"
                  "Loop until comp end: repeat the trimmed clip.")):
-            for value, text in modes.items():
-                cmb.addItem(text, value)
             cmb.setToolTip(tip)
             cmb.currentIndexChanged.connect(self.on_timing_spin)
             f.addRow(label, cmb)
+        self.show_clip_kind(still=False)
         trow = QHBoxLayout()
         for text, tip, fn in (("Start at playhead", "Move clip start to the playhead",
                                lambda: self.timing_preset("start")),
@@ -481,7 +486,7 @@ class MainWindow(QMainWindow):
     def apply_proxy_counts(self):
         for c in self.project.clips:
             info = self.proxies.info(c.path)
-            if info and info.count != c.src_frames:
+            if info and not c.is_still and info.count != c.src_frames:
                 if c.trim_out >= c.src_frames or c.trim_out > info.count:
                     c.trim_out = info.count
                 c.trim_in = min(c.trim_in, c.trim_out - 1)
@@ -568,10 +573,27 @@ class MainWindow(QMainWindow):
 
     def add_clips(self):
         start_dir = paths.last_dir(self.settings, "clip_dir", "clips")
-        files, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, VIDEO_FILTER)
+        files, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, MEDIA_FILTER)
         if not files:
             return
         self.settings.setValue("clip_dir", os.path.dirname(files[0]))
+        self.import_files(files)
+
+    def import_files(self, files: list[str], start: int = 0, skipped: list[str] = ()):
+        """Add files as clips that all start at `start`, each on its own layer.
+        `skipped` holds lines about files the caller already left out."""
+        problems = list(skipped)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._add_files(files, start, problems)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problems:
+            more = len(problems) - 12
+            QMessageBox.warning(self, "Some files weren't added", "\n\n".join(
+                problems[:12] + ([f"…and {more} more"] if more > 0 else [])))
+
+    def _add_files(self, files: list[str], start: int, problems: list[str]):
         W, H = self.project.width, self.project.height
         was_empty = not self.project.clips
         last = None
@@ -580,17 +602,21 @@ class MainWindow(QMainWindow):
                 m = probe(path)
             except Exception as e:  # noqa: BLE001
                 log.warning("Can't read clip %s: %s", path, e)
-                QMessageBox.warning(self, "Can't read clip", f"{path}\n\n{e}")
+                why = (getattr(e, "stderr", None) or "").strip()[-300:]
+                problems.append(f"{path}\nCan't be read. {why}".rstrip())
                 continue
+            length = STILL_FRAMES if is_image(path) else m["frames"]
             k = min(1.0, W / m["w"], H / m["h"])
             w, h = round(m["w"] * k), round(m["h"] * k)
             c = Clip(path=os.path.abspath(path), src_w=m["w"], src_h=m["h"],
                      src_frames=m["frames"], x=round((W - w) / 2), y=round((H - h) / 2),
-                     w=w, h=h, trim_out=m["frames"],
+                     w=w, h=h, trim_out=length, start=start,
                      after="loop" if path.lower().endswith(".gif") else "hidden")
             self.project.add_clip(c)
             self.proxies.request(c.path)
             last = c.id
+        if last is None:
+            return
         self.apply_proxy_counts()
         self.project.refresh_auto()
         if was_empty:
@@ -598,6 +624,78 @@ class MainWindow(QMainWindow):
         self.refresh_all(last)
         self.commit()
         self.update_status()
+
+    # ---- files dropped from Explorer --------------------------------------
+    @staticmethod
+    def _dropped_paths(mime) -> list[str]:
+        return [os.path.normpath(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+
+    @staticmethod
+    def _is_project(path: str) -> bool:
+        return path.lower().endswith((paths.PROJECT_EXT, ".json")) and os.path.isfile(path)
+
+    def _drop_frame(self, pos) -> int | None:
+        """Timeline frame under a window position, or None outside the visible tracks."""
+        view = self.tscroll.viewport()
+        if not view.rect().contains(view.mapFrom(self, pos)):
+            return None
+        return self.timeline.drop_frame(self.timeline.mapFrom(self, pos))
+
+    def dragEnterEvent(self, e):
+        # a dialog may be open: don't change the project behind it
+        if QApplication.activeModalWidget() is None and any(
+                p.lower().endswith(MEDIA_EXTS) or self._is_project(p) or os.path.isdir(p)
+                for p in self._dropped_paths(e.mimeData())):
+            self._accept_copy(e)
+
+    def dragMoveEvent(self, e):
+        self.timeline.show_drop(self._drop_frame(e.position().toPoint()))
+        self._accept_copy(e)
+
+    def dragLeaveEvent(self, _):
+        self.timeline.show_drop(None)
+
+    def dropEvent(self, e):
+        start = self._drop_frame(e.position().toPoint()) or 0
+        self.timeline.show_drop(None)
+        self._accept_copy(e)
+        files = self._dropped_paths(e.mimeData())
+        # Explorer waits until this returns, so do the work (and any dialogs) afterwards
+        QTimer.singleShot(0, lambda: self.drop_files(files, start))
+
+    @staticmethod
+    def _accept_copy(e):
+        """Accept as a copy: after a "move", Explorer would delete the original."""
+        e.setDropAction(Qt.CopyAction)
+        e.accept()
+
+    def drop_files(self, dropped: list[str], start: int = 0):
+        """Open a dropped project, or add dropped files and the files directly in folders."""
+        self.raise_()
+        self.activateWindow()
+        if len(dropped) == 1 and self._is_project(dropped[0]):
+            self.open_project(dropped[0])
+            return
+        files, skipped = [], []
+        for path in dropped:
+            if os.path.isdir(path):
+                try:
+                    inside = [os.path.join(path, n) for n in sorted(os.listdir(path), key=str.lower)
+                              if n.lower().endswith(MEDIA_EXTS)]
+                except OSError as err:
+                    skipped.append(f"{path}\nCan't open this folder. {err.strerror or ''}".rstrip())
+                    continue
+                inside = [p for p in inside if os.path.isfile(p)]
+                files += inside
+                if not inside:
+                    skipped.append(f"{path}\nNo videos or images directly in this folder.")
+            elif path.lower().endswith(MEDIA_EXTS):
+                files.append(path)
+            elif self._is_project(path):
+                skipped.append(f"{path}\nTo open a project, drop it on its own.")
+            else:
+                skipped.append(f"{path}\nNot a supported video or image.")
+        self.import_files(files, start, skipped)
 
     def remove_clip(self):
         c = self.selected()
@@ -643,6 +741,21 @@ class MainWindow(QMainWindow):
         self.comp_len.setText(f"{(p.comp_out - p.comp_in) / FPS:.2f}s  "
                               f"({p.comp_out - p.comp_in} frames @ {FPS} fps)")
 
+    def show_clip_kind(self, still: bool):
+        """Images have a duration instead of trim points, and no loop."""
+        if self.cmb_before.property("still") == still:
+            return
+        self.clip_form.setRowVisible(self.s_in, not still)
+        self.clip_form.labelForField(self.s_out).setText("Duration" if still else "Trim out")
+        self.clip_form.setRowVisible(self.lbl_len, not still)
+        for cmb, modes in ((self.cmb_before, BEFORE_MODES), (self.cmb_after, AFTER_MODES)):
+            cmb.setProperty("still", still)
+            cmb.blockSignals(True)
+            cmb.clear()
+            for value, text in (STILL_MODES if still else modes).items():
+                cmb.addItem(text, value)
+            cmb.blockSignals(False)
+
     def load_clip_props(self):
         c = self.selected()
         self.clip_box.setEnabled(c is not None)
@@ -651,7 +764,9 @@ class MainWindow(QMainWindow):
             self.lbl_src.setText("")
             return
         self.lbl_name.setText(f"<b>{c.name}</b>")
-        self.lbl_src.setText(f"Source {c.src_w}×{c.src_h}, {c.src_frames / FPS:.2f}s")
+        self.show_clip_kind(c.is_still)
+        self.lbl_src.setText(f"Source {c.src_w}×{c.src_h}, "
+                             + ("image" if c.is_still else f"{c.src_frames / FPS:.2f}s"))
         for w, v in ((self.sx, c.x), (self.sy, c.y), (self.sw, c.w), (self.sh, c.h),
                      (self.cl, c.crop_l), (self.ct, c.crop_t), (self.cr, c.crop_r),
                      (self.cb, c.crop_b), (self.s_start, c.start), (self.s_in, c.trim_in),
@@ -728,8 +843,7 @@ class MainWindow(QMainWindow):
         if not c:
             return
         c.start = self.s_start.value()
-        c.trim_in = min(self.s_in.value(), c.src_frames - 1)
-        c.trim_out = min(max(self.s_out.value(), c.trim_in + 1), c.src_frames)
+        c.set_trim(0 if c.is_still else self.s_in.value(), self.s_out.value())
         c.before = self.cmb_before.currentData() or "hidden"
         c.after = self.cmb_after.currentData() or "hidden"
         self.edited(False)
@@ -747,9 +861,9 @@ class MainWindow(QMainWindow):
                 return
             if kind == "in":
                 c.start = self.t
-                c.trim_in = f
+                c.set_trim(f, c.trim_out)
             else:
-                c.trim_out = f + 1
+                c.set_trim(c.trim_in, f + 1)
         self.edited(True)
 
     def on_preset(self, i: int):
@@ -1013,7 +1127,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"About {paths.APP_NAME}")
         box.setIconPixmap(app_icon().pixmap(64, 64))
         box.setText(f"<h3>{paths.APP_NAME} {__version__}</h3>"
-                    "Compose video and GIF clips on one canvas and export an MP4.")
+                    "Compose video, GIF and image clips on one canvas and export an MP4.")
         box.setInformativeText(
             f"<p><b>ffmpeg</b> {ffmpeg_version()}<br><span style='color:#999'>{ffmpeg_path()}</span></p>"
             f"<p><b>PySide6 / Qt</b> {PYSIDE_VERSION}</p>"

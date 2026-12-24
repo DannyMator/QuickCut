@@ -62,15 +62,21 @@ def self_test(report: str) -> int:
     try:
         with tempfile.TemporaryDirectory() as d:
             clip, out = os.path.join(d, "t.gif"), os.path.join(d, "o.mp4")
+            image = os.path.join(d, "t.png")
             subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
                             "testsrc2=size=64x48:rate=30", "-frames:v", "15", clip],
                            check=True, creationflags=NO_WINDOW)
+            subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
+                            "color=red@0.5:size=32x32,format=rgba", "-frames:v", "1", image],
+                           check=True, creationflags=NO_WINDOW)
             from .export import build_command
             from .model import Clip, Project
-            m = probe(clip)
+            m, mi = probe(clip), probe(image)
             p = Project(width=64, height=48, comp_auto=False, comp_out=20, clips=[
                 Clip(path=clip, src_w=m["w"], src_h=m["h"], src_frames=m["frames"],
-                     w=64, h=48, trim_out=m["frames"], after="loop")])
+                     w=64, h=48, trim_out=m["frames"], after="loop"),
+                Clip(path=image, src_w=mi["w"], src_h=mi["h"], src_frames=1,
+                     w=32, h=32, trim_out=20)])
             args, script, _ = build_command(p, out)
             subprocess.run(args, check=True, capture_output=True, creationflags=NO_WINDOW)
             os.remove(script)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView
 
 from .model import DIM_FACTOR, Clip
@@ -27,6 +27,7 @@ class ClipItem(QGraphicsItem):
         self.image = None          # QImage of current proxy frame
         self.active = False        # clip shows at the playhead (playing or held)
         self.dim = False           # held frame shown dimmed
+        self._dim_cache = None     # (image cache key, dimmed QImage)
         self.drag = None
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setAcceptHoverEvents(True)
@@ -84,6 +85,19 @@ class ClipItem(QGraphicsItem):
         return None
 
     # ---- painting -------------------------------------------------------
+    def _dimmed(self) -> QImage:
+        """The current frame, darkened where it isn't transparent."""
+        if self._dim_cache is None or self._dim_cache[0] != self.image.cacheKey():
+            img = self.image.copy()
+            if img.hasAlphaChannel():
+                img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            p = QPainter(img)
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+            p.fillRect(img.rect(), QColor(0, 0, 0, round(255 * DIM_FACTOR)))
+            p.end()
+            self._dim_cache = self.image.cacheKey(), img
+        return self._dim_cache[1]
+
     def paint(self, painter: QPainter, option, widget=None):
         r = self.rect()
         sel = self.isSelected()
@@ -100,10 +114,8 @@ class ClipItem(QGraphicsItem):
                 painter.setOpacity(0.25)
                 painter.drawImage(self._full_rect(), self.image)
             painter.setOpacity(1.0 if self.active else 0.35)
-            painter.drawImage(r, self.image, src)
+            painter.drawImage(r, self._dimmed() if self.active and self.dim else self.image, src)
             painter.setOpacity(1.0)
-            if self.active and self.dim:
-                painter.fillRect(r, QColor(0, 0, 0, round(255 * DIM_FACTOR)))
         else:
             painter.fillRect(r, QColor(60, 60, 70))
             painter.setPen(QColor(200, 200, 200))
@@ -339,6 +351,7 @@ class CanvasView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setDragMode(QGraphicsView.NoDrag)
         self._panning = None
+        self.setAcceptDrops(False)   # the main window handles dropped files
         # track Ctrl anywhere in the app so handles recolor without moving the mouse
         self.ctrl_held = False
         QApplication.instance().installEventFilter(self)

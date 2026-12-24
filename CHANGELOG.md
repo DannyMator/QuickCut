@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 - **Update from inside QuickCut.** When a new version is available, **Update** downloads it in the background while you keep working. Then **Restart to Update** installs it and reopens your project, or **Later** installs it when you close QuickCut. The download is checked before it's used.
 

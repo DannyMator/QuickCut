@@ -5,6 +5,18 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- **Update from inside QuickCut.** When a new version is available, **Update** downloads it in the background while you keep working. Then **Restart to Update** installs it and reopens your project, or **Later** installs it when you close QuickCut. The download is checked before it's used.
+
+### Changed
+- Closing QuickCut while previews are still being built no longer keeps it running in the background.
+
+### Notes
+- Versions up to 0.5.0 can't update themselves, so moving to this one still means downloading and running the installer once.
+
+### Development
+- `tools/test_upgrade.py` installs one test build and updates it to another from inside the app.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

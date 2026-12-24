@@ -6,8 +6,8 @@ import re
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
-    QToolButton, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar,
+    QPushButton, QSpinBox, QToolButton, QVBoxLayout,
 )
 
 from .model import FPS, fmt_time
@@ -45,10 +45,13 @@ class TimeSpin(QSpinBox):
 
 
 class UpdateBar(QFrame):
-    """Non-blocking strip shown above the editor when a newer version is available."""
+    """Non-blocking strip above the editor that takes an update from notice to install."""
     download = Signal()
     whats_new = Signal()
     skip = Signal()
+    cancel = Signal()
+    restart = Signal()
+    later = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,24 +62,60 @@ class UpdateBar(QFrame):
         h.setContentsMargins(10, 4, 6, 4)
         self.label = QLabel()
         h.addWidget(self.label, 1)
-        self.btn_download = QPushButton("Download")
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(260)
+        h.addWidget(self.progress)
+        self.btn_download = QPushButton()
         self.btn_notes = QPushButton("What's New")
         self.btn_skip = QPushButton("Skip This Version")
-        for b, sig in ((self.btn_download, self.download), (self.btn_notes, self.whats_new),
-                       (self.btn_skip, self.skip)):
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_restart = QPushButton("Restart to Update")
+        self.btn_restart.setToolTip("Close QuickCut, install the update and reopen this project")
+        self.btn_later = QPushButton("Later")
+        self.btn_later.setToolTip("Install the update when you close QuickCut")
+        for b, sig in ((self.btn_download, self.download), (self.btn_restart, self.restart),
+                       (self.btn_later, self.later), (self.btn_notes, self.whats_new),
+                       (self.btn_skip, self.skip), (self.btn_cancel, self.cancel)):
             b.clicked.connect(sig)
             h.addWidget(b)
-        close = QToolButton()
-        close.setText("✕")
-        close.setToolTip("Hide until next start")
-        close.setAutoRaise(True)
-        close.clicked.connect(self.hide)
-        h.addWidget(close)
+        self.btn_close = QToolButton()
+        self.btn_close.setText("✕")
+        self.btn_close.setToolTip("Hide until next start")
+        self.btn_close.setAutoRaise(True)
+        self.btn_close.clicked.connect(self.hide)
+        h.addWidget(self.btn_close)
         self.hide()
 
-    def show_update(self, version: str, current: str):
-        self.label.setText(f"<b>QuickCut {version}</b> is available. You have {current}.")
+    def _state(self, text: str, *shown):
+        self.label.setText(text)
+        for w in (self.progress, self.btn_download, self.btn_restart, self.btn_later,
+                  self.btn_notes, self.btn_skip, self.btn_cancel, self.btn_close):
+            w.setVisible(w in shown)
         self.show()
+
+    def show_update(self, version: str, current: str, in_app: bool = False):
+        """in_app: QuickCut can install it itself; otherwise the browser downloads it."""
+        self.btn_download.setText("Update" if in_app else "Download")
+        self._state(f"<b>QuickCut {version}</b> is available. You have {current}.",
+                    self.btn_download, self.btn_notes, self.btn_skip, self.btn_close)
+
+    def show_downloading(self, version: str):
+        self.set_progress(0)
+        self._state(f"Downloading <b>QuickCut {version}</b>. You can keep working.",
+                    self.progress, self.btn_cancel)
+
+    def set_progress(self, percent: int):
+        self.progress.setRange(0, 100 if percent >= 0 else 0)
+        self.progress.setValue(max(0, percent))
+
+    def show_ready(self, version: str):
+        self._state(f"<b>QuickCut {version}</b> is ready to install.",
+                    self.btn_restart, self.btn_later, self.btn_notes, self.btn_close)
+
+    def show_failed(self, version: str):
+        self.btn_download.setText("Try Again")
+        self._state(f"Couldn't download <b>QuickCut {version}</b>.",
+                    self.btn_download, self.btn_close)
 
 
 # columns of (section, [(keys or gesture, what it does)])

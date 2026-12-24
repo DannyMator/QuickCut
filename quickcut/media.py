@@ -140,10 +140,37 @@ class _Signals(QObject):
     done = Signal(str, object)  # source path, ProxyInfo | Exception
 
 
+class _Ffmpeg:
+    """One ffmpeg run that another thread can stop. Kept apart from the QRunnable, which Qt
+    deletes on its own schedule."""
+
+    def __init__(self):
+        self.proc: subprocess.Popen | None = None
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+        if self.proc:
+            self.proc.kill()
+
+    def run(self, args: list[str]):
+        if self.stopped:
+            return
+        cmd = [ffmpeg_path(), *args]
+        with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                              errors="replace", creationflags=NO_WINDOW) as self.proc:
+            if self.stopped:       # stop() may have come just before the process existed
+                self.proc.kill()
+            err = self.proc.communicate()[1]
+        if self.proc.returncode:
+            raise subprocess.CalledProcessError(self.proc.returncode, cmd, stderr=err)
+
+
 class _ProxyJob(QRunnable):
     def __init__(self, path: str, folder: str, signals: _Signals):
         super().__init__()
         self.path, self.folder, self.signals = path, folder, signals
+        self.ffmpeg = _Ffmpeg()
 
     def run(self):
         try:
@@ -159,12 +186,12 @@ class _ProxyJob(QRunnable):
             chain, opts = f"fps={FPS},{scale}", ["-q:v", "3"]
             if still:
                 chain, opts = f"{PREMULTIPLY},{scale},{UNPREMULTIPLY},format=rgba", ["-frames:v", "1"]
-            subprocess.run(
-                [ffmpeg_path(), "-v", "error", "-y", "-i", self.path,
+            self.ffmpeg.run(
+                ["-v", "error", "-y", "-i", self.path,
                  "-vf", chain, *opts,
-                 "-start_number", "0", os.path.join(self.folder, f"%06d.{ext}")],
-                capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
-            )
+                 "-start_number", "0", os.path.join(self.folder, f"%06d.{ext}")])
+            if self.ffmpeg.stopped:
+                return
             count = len(glob.glob(frames))
             if count == 0:
                 raise RuntimeError("ffmpeg produced no frames")
@@ -174,7 +201,8 @@ class _ProxyJob(QRunnable):
                 json.dump(info, f)
             self.signals.done.emit(self.path, ProxyInfo(self.folder, **info))
         except subprocess.CalledProcessError as e:
-            self.signals.done.emit(self.path, RuntimeError(e.stderr.strip()[-400:]))
+            if not self.ffmpeg.stopped:
+                self.signals.done.emit(self.path, RuntimeError(e.stderr.strip()[-400:]))
         except Exception as e:  # noqa: BLE001
             self.signals.done.emit(self.path, e)
 
@@ -188,6 +216,7 @@ class ProxyManager(QObject):
         super().__init__()
         self.infos: dict[str, ProxyInfo] = {}
         self.pending: set[str] = set()
+        self.running: dict[str, _Ffmpeg] = {}
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(2)
         self.signals = _Signals()
@@ -211,10 +240,22 @@ class ProxyManager(QObject):
             self.ready.emit(path)
             return
         self.pending.add(path)
-        self.pool.start(_ProxyJob(path, folder, self.signals))
+        job = _ProxyJob(path, folder, self.signals)
+        self.running[path] = job.ffmpeg
+        self.pool.start(job)
+
+    def stop(self):
+        """Abandon unfinished previews (they're rebuilt when needed), so the app can exit."""
+        self.pool.clear()
+        for ff in self.running.values():
+            ff.stop()
+        self.pool.waitForDone(5000)
+        self.running.clear()
+        self.pending.clear()
 
     def _on_done(self, path: str, result):
         self.pending.discard(path)
+        self.running.pop(path, None)
         if isinstance(result, ProxyInfo):
             self.infos[path] = result
             self.ready.emit(path)

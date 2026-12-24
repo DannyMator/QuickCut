@@ -4,7 +4,7 @@ import sys
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from . import __version__, applog, paths
+from . import __version__, applog, paths, selfupdate
 from .media import ffmpeg_ok
 
 
@@ -116,6 +116,8 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
         return self_test(sys.argv[2])
     applog.setup()
+    if getattr(sys, "frozen", False) and not selfupdate.running.hold():
+        selfupdate.clean_up()
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName(paths.APP_NAME)

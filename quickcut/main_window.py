@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import __version__, applog, paths, updates
+from . import __version__, applog, paths, selfupdate, updates
 from . import export as exporter
 from .applog import log
 from .canvas import CanvasView
@@ -84,6 +84,13 @@ class MainWindow(QMainWindow):
         self.updater.current.connect(self.on_update_current)
         self.updater.failed.connect(self.on_update_failed)
         self.available_update: updates.Update | None = None
+        self.downloader = selfupdate.Downloader(self)
+        self.downloader.done.connect(self.on_update_ready)
+        self.downloader.failed.connect(self.on_download_failed)
+        self.install_on_close = False    # a downloaded update is installed when closing
+        self.reopen = False              # ...and QuickCut is opened again afterwards
+        self.session_ending = False
+        QApplication.instance().commitDataRequest.connect(self.on_session_end)
         self.shortcuts_dialog: ShortcutsDialog | None = None
 
         self._build_ui()
@@ -301,6 +308,10 @@ class MainWindow(QMainWindow):
         self.update_bar.download.connect(self.download_update)
         self.update_bar.whats_new.connect(self.show_update_notes)
         self.update_bar.skip.connect(self.skip_update)
+        self.update_bar.cancel.connect(self.cancel_download)
+        self.update_bar.restart.connect(self.restart_to_update)
+        self.update_bar.later.connect(self.update_later)
+        self.downloader.progress.connect(self.update_bar.set_progress)
         central = QWidget()
         cv = QVBoxLayout(central)
         cv.setContentsMargins(0, 0, 0, 0)
@@ -1160,8 +1171,15 @@ class MainWindow(QMainWindow):
         if not manual and up.version == skipped:
             log.info("update %s was skipped by the user", up.version)
             return
+        if self.downloader.busy:
+            return
         self.available_update = up
-        self.update_bar.show_update(up.version, __version__)
+        if not selfupdate.can_install(up):
+            self.update_bar.show_update(up.version, __version__)
+        elif selfupdate.is_downloaded(up):    # fetched earlier, not installed yet
+            self.on_update_ready()
+        else:
+            self.update_bar.show_update(up.version, __version__, in_app=True)
 
     def on_update_current(self, latest: str, manual: bool):
         log.info("up to date (latest %s, have %s)", latest, __version__)
@@ -1178,8 +1196,61 @@ class MainWindow(QMainWindow):
 
     def download_update(self):
         up = self.available_update
-        # The browser downloads the installer; running it closes QuickCut and updates in place.
+        if up and selfupdate.can_install(up):
+            if selfupdate.is_downloaded(up):
+                self.on_update_ready()
+            elif not self.downloader.busy:
+                log.info("downloading update %s", up.version)
+                self.update_bar.show_downloading(up.version)
+                self.downloader.start(up)
+            return
+        # Not an installed copy: the browser downloads the installer.
         QDesktopServices.openUrl(QUrl(up.url if up else updates.DOWNLOADS_PAGE))
+
+    def cancel_download(self):
+        self.downloader.cancel()
+        if self.available_update:
+            self.update_bar.show_update(self.available_update.version, __version__, in_app=True)
+
+    def on_download_failed(self, msg: str):
+        log.warning("update download failed: %s", msg)
+        self.update_bar.show_failed(self.available_update.version)
+        QMessageBox.warning(self, "Update", f"Couldn't download the update.\n\n{msg}")
+
+    def on_update_ready(self):
+        log.info("update %s is ready to install", self.available_update.version)
+        self.update_bar.show_ready(self.available_update.version)
+
+    def update_later(self):
+        self.install_on_close = True
+        self.update_bar.hide()
+
+    def restart_to_update(self):
+        if selfupdate.running.others():
+            QMessageBox.information(self, "Update", "Another QuickCut window is open. "
+                                    "Close it first, then restart to update.")
+            return
+        before = self.install_on_close
+        self.install_on_close = self.reopen = True
+        if not self.close():                  # the user cancelled at "save changes?"
+            self.install_on_close, self.reopen = before, False
+
+    def on_session_end(self, _manager):
+        self.session_ending = True            # never start an install while Windows shuts down
+
+    def install_update(self):
+        """Hand over to the installer, which waits for QuickCut to exit."""
+        up = self.available_update
+        if self.session_ending or (not self.reopen and selfupdate.running.others()):
+            log.info("update %s left for next time", up.version)
+            return
+        try:
+            selfupdate.launch(up, self.reopen, self.project_path)
+            log.info("installing update %s", up.version)
+        except (OSError, RuntimeError) as e:
+            log.exception("starting the update failed")
+            QMessageBox.warning(self, "Update", f"Couldn't start the update.\n\n{e}\n\n"
+                                f"You can download it from:\n{updates.DOWNLOADS_PAGE}")
 
     def show_update_notes(self):
         up = self.available_update
@@ -1192,10 +1263,12 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"What's New in {paths.APP_NAME} {up.version}")
         box.setTextFormat(Qt.MarkdownText)
         box.setText(up.notes)
-        dl = box.addButton("Download", QMessageBox.AcceptRole)
+        dl = None
+        if self.update_bar.btn_download.isVisible():      # not downloaded yet
+            dl = box.addButton(self.update_bar.btn_download.text(), QMessageBox.AcceptRole)
         box.addButton(QMessageBox.Close)
         box.exec()
-        if box.clickedButton() is dl:
+        if dl and box.clickedButton() is dl:
             self.download_update()
 
     def skip_update(self):
@@ -1204,10 +1277,16 @@ class MainWindow(QMainWindow):
         self.update_bar.hide()
 
     def closeEvent(self, e):
-        if self.maybe_save():
-            e.accept()
-        else:
+        if not self.maybe_save():
             e.ignore()
+            return
+        e.accept()
+        self.stop()
+        self.downloader.cancel()
+        self.proxies.stop()
+        if self.install_on_close:
+            self.install_on_close = False
+            self.install_update()
 
     # =====================================================================
     # Export

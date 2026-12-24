@@ -22,6 +22,7 @@ To open a project directly: `.venv\Scripts\python -m quickcut "path\to\project.q
 |---|---|
 | Preview cache | `%LOCALAPPDATA%\QuickCut\cache`. Limit and clear it from the **Tools** menu. |
 | Log | `%LOCALAPPDATA%\QuickCut\logs\quickcut.log` (**Tools ▸ Open Log Folder**) |
+| Downloaded updates | `%LOCALAPPDATA%\QuickCut\updates`, deleted once installed |
 | Settings | Registry `HKCU\Software\QuickCut\QuickCut` |
 | ffmpeg | Bundled `ffmpeg\` next to the app first, then PATH |
 
@@ -90,6 +91,13 @@ Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the ve
   .venv\Scripts\python tools\publish_public.py v0.2.0
   ```
 
+**Updating from inside the app.** An installed QuickCut downloads the installer named in `latest.json`, checks its SHA-256, closes, and runs it with `/SILENT /UPDATE=1` ([`quickcut/selfupdate.py`](quickcut/selfupdate.py)). The installer waits for QuickCut to exit, then reopens it with the same project if asked (`/REOPEN=1 /PROJECT=…`). Copies run from source open the download in the browser instead.
+
+After changing the updater or the installer script, run the real upgrade test. It installs a separate "QuickCut Upgrade Test" app, clicks through the update, and uninstalls it:
+```powershell
+.venv\Scripts\python tools\test_upgrade.py
+```
+
 - **Dry run:** start **Actions ▸ Release ▸ Run workflow** on a branch. The installer is attached to the run as an artifact and nothing is published.
 - **CI:** every push to `main` runs the tests and the packaged-app self-test (**Actions ▸ CI**).
 - **ffmpeg for builds:** it's downloaded from this repo's [`deps-ffmpeg-n9.1-55`](https://github.com/DannyMator/quickcut/releases/tag/deps-ffmpeg-n9.1-55) pre-release, a mirror of the pinned BtbN build. To change ffmpeg:
@@ -139,12 +147,13 @@ quickcut/        app package
   paths.py       data folder, settings, preview cache housekeeping
   applog.py      log file and crash dialog
   updates.py     update check (latest.json from quickcut-releases)
+  selfupdate.py  download an update and hand over to the installer
   resources/     app icon
   canvas.py      canvas view and clip handles
   timeline.py    timeline widget
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
-tools/           dev scripts (make_icon.py, release.py, publish_public.py)
+tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_upgrade.py)
 .github/         CI and release workflows
 packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
 build.ps1        one-command installer build

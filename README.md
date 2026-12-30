@@ -123,6 +123,7 @@ After changing the updater or the installer script, run the real upgrade test. I
 | Images | PNG, JPEG, WebP, BMP and TIFF, with transparency. They start at 5 s; drag either end of the bar or set **Duration** to any length. **Outside playback** can show the image, or a dimmed version, before and after. |
 | Audio | Add audio files the same way, or **Edit ▸ Add Audio…** (Ctrl+Shift+I) to use only a video's sound. Tracks sit below the clips: drag to move, drag the ends to trim, drag the dots at the top to fade, **S** to split at the playhead. Volume, Normalize and looping are in the Audio panel. |
 | Sound of a video | Select the clip: the Audio panel sets its volume and fades, turns it off, or **Detach**es it to an audio track. |
+| Text | **+ Text** (Ctrl+T) adds a text at the playhead; type and style it in the Text panel. Resize it on the canvas or with **Size**. To fade it, set **Transitions** to Blend. Projects store the font's name, not the font, so another PC needs it installed too. |
 | Transitions | **Transitions** in the Clip panel: Dip to black, Blend or Blur blend, going in and out. To blend one clip into another, overlap them. |
 | Move | Drag the clip. Clips snap to canvas edges, the canvas centre and other clips (**Alt** = no snap). |
 | Resize | Drag a **blue corner**. Aspect ratio is locked; **Shift** = free. |
@@ -156,6 +157,8 @@ quickcut/        app package
   canvas.py      canvas view and clip handles
   timeline.py    timeline widget
   sound_panel.py Audio panel
+  text.py        draws text clips as images
+  text_panel.py  Text panel
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
 tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_upgrade.py)

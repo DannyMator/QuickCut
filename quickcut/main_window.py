@@ -1119,7 +1119,10 @@ class MainWindow(QMainWindow):
         p = self.project
         pos = self.play_from + self.clock.elapsed() * FPS / 1000
         if pos >= p.comp_out:
-            pos = p.comp_in + (pos - p.comp_out) % max(1, p.comp_out - p.comp_in)
+            wrapped = p.comp_in + (pos - p.comp_out) % max(1, p.comp_out - p.comp_in)
+            # count on from this pass, so changing the comp range later doesn't move the playhead
+            self.play_from -= pos - wrapped
+            pos = wrapped
         return pos
 
     def seek(self, t: int):

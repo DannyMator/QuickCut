@@ -419,6 +419,22 @@ class TestEditor:
         w.toggle_play()
         assert w.player.sink is None
 
+    def test_changing_the_range_after_looping_keeps_the_playhead(self, with_tone, monkeypatch):
+        w, _ = with_tone
+        w.set_time(0)
+        w.toggle_play()
+        w.play_timer.setInterval(10**6)      # only the calls below move the playhead
+        ms = 0
+        monkeypatch.setattr(w, "clock", type("Clock", (), {"elapsed": lambda _: ms})())
+        for ms in range(0, 6501, 500):       # 195 frames: two passes of 90, and 15 more
+            w.play_pos()
+        assert w.play_pos() == pytest.approx(15)
+        w.project.comp_out = 100
+        assert w.play_pos() == pytest.approx(15)
+        ms += 1000
+        assert w.play_pos() == pytest.approx(45)
+        w.stop()
+
 
 class TestTimeline:
     pytestmark = gui

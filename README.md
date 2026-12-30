@@ -63,6 +63,15 @@ Drag files onto the window, or use **Import** (Ctrl+I).
 - Dropping a folder adds the files directly inside it, but not those in its subfolders.
 - To use only the sound of a video, choose **File ▸ Import Audio…** (Ctrl+Shift+I).
 
+### Right-click menus
+
+Right-click to get the actions for what's under the mouse:
+
+- **A clip in the list, on the canvas or on the timeline:** turn it on or off, rename, duplicate or delete it, and more, depending on where you click. For example, the canvas has sizes and layers, and the list and timeline have **Show in File Explorer**.
+- **A bar on the timeline:** also **Split Here**, **Cut In Here** and **Cut Out Here**, which use the mouse position instead of the playhead, plus **Set Outside Playback** and **Set Transition**.
+- **The ruler:** set the composition's In or Out point there.
+- **An empty spot:** import files or add text. On the timeline, they start at the mouse.
+
 ### Set up the canvas
 
 Under **Composition**, pick a preset or type a **Width** and **Height**. **Background** sets the colour that shows where no clip is; it's black unless you change it.

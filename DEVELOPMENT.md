@@ -36,6 +36,7 @@ quickcut/        app package
   resources/     app icon
   canvas.py      canvas view, clip handles, typing in texts
   timeline.py    timeline widget
+  menus.py       right-click menus
   sound_panel.py Audio panel
   text.py        lays out and draws text clips, for the canvas and the export
   text_panel.py  Text panel

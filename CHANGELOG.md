@@ -12,6 +12,7 @@ All notable changes to QuickCut are listed here. Versions follow
 - **Numbered copies.** Duplicating or splitting `clip.mp4` adds `clip_002.mp4`, then `clip_003.mp4`.
 - **Background colour** for the canvas, under **Composition**.
 - **Drag transitions on the timeline.** A thin line marks where each one ends; drag it to change the length.
+- **Right-click menus** in the clip list, on the canvas and on the timeline. They act on what's under the mouse: split or cut a clip right there, change its layer, set its outside playback and transitions, show its file in File Explorer, or import at that point.
 
 ### Changed
 - **+ Add** is now **Import** and **+ Text** is **Add Text**. In the menus, they and **Import Audio…** moved from **Edit** to **File**.
@@ -31,6 +32,8 @@ All notable changes to QuickCut are listed here. Versions follow
 - Resizing a text past 1000 px snapped back to a smaller size.
 - Ctrl+Z did nothing right after adding a text.
 - Changing a cropped text removed the crop.
+- **Cut in** and **Cut out** did nothing on a clip that's turned off.
+- **Show in folder** opened the wrong folder for some file names with a comma.
 
 ## [0.7.0] - 2026-12-30
 

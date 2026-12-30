@@ -5,8 +5,8 @@ The visible range is `view0` (first frame) and `span` (frames across the track a
 zooming, panning and fit() change it, so edits never rescale the timeline."""
 from __future__ import annotations
 
-from PySide6.QtCore import QLineF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QLineF, QPoint, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QStyle, QStyleOptionButton, QWidget
 
@@ -52,6 +52,7 @@ class Timeline(QWidget):
     edited = Signal(bool)  # finished
     restacked = Signal()   # layer order changed (during a drag)
     toggled = Signal(str)  # clip id: activate/deactivate
+    menu = Signal(QPoint, str, str, int)   # right-click: where on the screen, then _menu_target
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -416,6 +417,35 @@ class Timeline(QWidget):
         if x0 < x < x1:
             return "move", c
         return "select", c
+
+    def _menu_target(self, pos) -> tuple[str, str, int]:
+        """(clip id, part, frame) to show a menu for. The part is "name", "bar", "ruler" or
+        "empty"; the frame is snapped in empty space, and -1 when not over the tracks."""
+        x, y = pos.x(), pos.y()
+        row, rows = int((y - RULER_H) // ROW_H), self.rows()
+        c = rows[row] if 0 <= row < len(rows) else None
+        if x < LABEL_W:
+            return (c.id, "name", -1) if c else ("", "empty", -1)
+        if y < RULER_H:
+            return "", "ruler", max(0, self.xf(x))
+        if c:
+            x0 = self.fx(c.start)
+            if x0 <= x <= max(x0 + 2, self.fx(c.end())):
+                return c.id, "bar", self.xf(x)
+        f = self.drop_frame(pos)
+        return "", "empty", -1 if f is None else f
+
+    def contextMenuEvent(self, e):
+        e.accept()
+        if not self.project or self.drag or self.pan_x is not None:
+            return
+        if e.reason() == QContextMenuEvent.Keyboard:
+            c = self.project.find(self.selected_id)
+            at = QPoint(LABEL_W // 2, self.row_y(c.id) if c else RULER_H)
+            target = (c.id, "name", -1) if c else ("", "empty", -1)
+        else:
+            at, target = e.pos(), self._menu_target(e.pos())
+        self.menu.emit(self.mapToGlobal(at), *target)
 
     def _snap(self, f: int, exclude=None) -> int:
         tol = SNAP_PX / self.pps()

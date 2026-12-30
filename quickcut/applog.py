@@ -68,7 +68,8 @@ def open_folder(path: str, select: bool = False):
     import subprocess
     if sys.platform == "win32":
         if select:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            # one string: Explorer needs the quotes when there's a comma in the name
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
         else:
             os.startfile(os.path.normpath(path))  # noqa: S606
     else:

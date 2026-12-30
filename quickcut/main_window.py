@@ -30,11 +30,12 @@ from .model import (
     AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, MAX_TEXT_SIZE, STILL_MODES, TRANSITIONS,
     AudioClip, Clip, Project, TextStyle, fmt_time, is_audio, is_image, new_id,
 )
+from .menus import ContextMenus
 from .sound_panel import SoundPanel
 from .text import absorb_scale, fit_clip
 from .text_panel import TextPanel
 from .timeline import Timeline
-from .widgets import ColorButton, NameEditor, ShortcutsDialog, TimeSpin, UpdateBar
+from .widgets import ClipList, ColorButton, NameEditor, ShortcutsDialog, TimeSpin, UpdateBar
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 MAX_RECENT = 10
@@ -106,6 +107,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().commitDataRequest.connect(self.on_session_end)
         self.shortcuts_dialog: ShortcutsDialog | None = None
 
+        self.menus = ContextMenus(self)
         self._build_ui()
         self._build_actions()
         self.setAcceptDrops(True)
@@ -125,7 +127,8 @@ class MainWindow(QMainWindow):
         lv = QVBoxLayout(left)
         lv.setContentsMargins(6, 6, 0, 6)
         lv.addWidget(QLabel("<b>Clips</b>"))
-        self.clip_list = QListWidget()
+        self.clip_list = ClipList()
+        self.clip_list.menu.connect(self.menus.on_list)
         self.clip_list.setEditTriggers(QListWidget.NoEditTriggers)     # F2 starts it
         self.clip_list.setItemDelegate(NameEditor(self))
         self.clip_list.currentItemChanged.connect(self.on_list_selection)
@@ -143,6 +146,7 @@ class MainWindow(QMainWindow):
         self.canvas = CanvasView(self.proxies)
         self.canvas.setFocusPolicy(Qt.ClickFocus)
         self.canvas.clipEdited.connect(self.on_canvas_edited)
+        self.canvas.menu.connect(self.menus.on_canvas)
         self.canvas.scene().selectionChanged.connect(self.on_canvas_selection)
 
         # --- right: properties
@@ -351,6 +355,7 @@ class MainWindow(QMainWindow):
         self.timeline.edited.connect(self.on_timeline_edited)
         self.timeline.toggled.connect(self.toggle_clip)
         self.timeline.restacked.connect(self.on_restacked)
+        self.timeline.menu.connect(self.menus.on_timeline)
         self.tscroll = tscroll = QScrollArea()
         tscroll.setWidget(self.timeline)
         tscroll.setWidgetResizable(True)
@@ -660,6 +665,7 @@ class MainWindow(QMainWindow):
         self.canvas.stop_editing()
         it = self.clip_list.currentItem()
         if it:
+            self.clip_list.scrollToItem(it)
             self.clip_list.editItem(it)
 
     def set_clip_name(self, it: QListWidgetItem, name: str):
@@ -713,22 +719,39 @@ class MainWindow(QMainWindow):
             self.edited(True)
             self.select_clip(sel)
 
+    def move_layer(self, c: Clip | AudioClip, where: str):
+        """where: "top", "up", "down" or "bottom", as seen on the timeline."""
+        self.project.move_layer(c, where)
+        self.refresh_all(c.id)
+        self.edited(True)
+        self.on_restacked()
+
+    def set_clip_field(self, c: Clip, field: str, value: str):
+        setattr(c, field, value)
+        self.edited(True)
+
     def add_clips(self):
+        self.import_clips_at(0)
+
+    def import_clips_at(self, start: int):
         start_dir = paths.last_dir(self.settings, "clip_dir", "clips")
         files, _ = QFileDialog.getOpenFileNames(self, "Import", start_dir, MEDIA_FILTER)
         if not files:
             return
         self.settings.setValue("clip_dir", os.path.dirname(files[0]))
-        self.import_files(files)
+        self.import_files(files, start)
 
     def add_audio(self):
+        self.import_audio_at(0)
+
+    def import_audio_at(self, start: int):
         """Import audio files, or just the sound of videos, as audio tracks."""
         start_dir = paths.last_dir(self.settings, "audio_dir", "audio")
         files, _ = QFileDialog.getOpenFileNames(self, "Import audio", start_dir, AUDIO_FILTER)
         if not files:
             return
         self.settings.setValue("audio_dir", os.path.dirname(files[0]))
-        self.import_files(files, sound_only=True)
+        self.import_files(files, start, sound_only=True)
 
     def import_files(self, files: list[str], start: int = 0, skipped: list[str] = (),
                      sound_only: bool = False):
@@ -887,8 +910,11 @@ class MainWindow(QMainWindow):
 
     def split_clip(self):
         """Cut the selected clip or audio track in two at the playhead."""
+        self.split_at(self.t)
+
+    def split_at(self, t: int):
         c = self.selected()
-        d = self.project.split_clip(c, self.t) if c else None
+        d = self.project.split_clip(c, t) if c else None
         if d:
             self.refresh_all(d.id)
             self.edited(True)
@@ -898,10 +924,13 @@ class MainWindow(QMainWindow):
     # =====================================================================
     def add_text(self):
         """Add a text in the middle of the canvas, starting at the playhead."""
+        self.add_text_at(self.t)
+
+    def add_text_at(self, start: int):
         p = self.project
         was_empty = not p.clips
         c = Clip(path="", src_w=1, src_h=1, src_frames=1, x=p.width / 2, y=p.height / 2, w=1, h=1,
-                 trim_out=STILL_FRAMES, start=self.t, has_audio=False,
+                 trim_out=STILL_FRAMES, start=start, has_audio=False,
                  text=TextStyle(size=min(MAX_TEXT_SIZE, max(12, round(p.height * 0.09)))))
         p.add_clip(c)
         fit_clip(c)
@@ -1139,18 +1168,21 @@ class MainWindow(QMainWindow):
         self.edited(False)
         self.commit_later()
 
-    def timing_preset(self, kind: str):
+    def timing_preset(self, kind: str, t: int | None = None):
+        """Move or trim the selection to a frame: the playhead, unless t says otherwise."""
+        t = self.t if t is None else t
         c = self.selected()
         if not c:
             return
         if kind == "start":
-            c.start = self.t
+            c.start = t
         else:
-            f = c.source_frame_at(self.t)
+            # source_frame_at has nothing for a deactivated clip, which can be trimmed too
+            f = c.trim_in + t - c.start if c.start <= t < c.end() else c.source_frame_at(t)
             if f is None:
                 return
             if kind == "in":
-                c.start = self.t
+                c.start = t
                 c.set_trim(f, c.trim_out)
             else:
                 c.set_trim(c.trim_in, f + 1)
@@ -1187,13 +1219,19 @@ class MainWindow(QMainWindow):
         self.edited(True)
 
     def set_in_here(self):
-        p = self.project
-        p.comp_in = min(self.t, p.comp_out - 1)
-        self.edited(True)
+        self.set_comp_in(self.t)
 
     def set_out_here(self):
+        self.set_comp_out(self.t + 1)          # the frame at the playhead is the last one
+
+    def set_comp_in(self, t: int):
         p = self.project
-        p.comp_out = max(self.t + 1, p.comp_in + 1)
+        p.comp_in = min(t, p.comp_out - 1)
+        self.edited(True)
+
+    def set_comp_out(self, t: int):
+        p = self.project
+        p.comp_out = max(t, p.comp_in + 1)
         p.comp_auto = False
         self.edited(True)
 

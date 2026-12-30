@@ -1,9 +1,9 @@
 """Composition preview: a QGraphicsView where clips can be moved, resized and cropped."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QTextCursor,
+    QBrush, QColor, QContextMenuEvent, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QTextCursor,
     QTextDocument, QTransform,
 )
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView
@@ -444,6 +444,7 @@ class TextItem(ClipItem):
 
 class CanvasView(QGraphicsView):
     clipEdited = Signal(str, bool)   # clip id, finished (mouse released)
+    menu = Signal(QPoint, str)       # right-click: where on the screen, clip id ("": none)
 
     def __init__(self, proxies, parent=None):
         super().__init__(parent)
@@ -818,9 +819,46 @@ class CanvasView(QGraphicsView):
                                  bool(e.modifiers() & Qt.ShiftModifier))
                 self._selecting = True
                 self._typed()
+            elif e.button() == Qt.RightButton:
+                self._aim_cursor(self.mapToScene(e.position().toPoint()))
             return
         self.stop_editing()
+        if e.button() == Qt.RightButton:       # the scene would drop the selection
+            return
         super().mousePressEvent(e)
+
+    def _aim_cursor(self, at: QPointF):
+        """Before the menu shows: move the cursor to a point, unless what's selected is there."""
+        cur, item = self.text_cursor, self._edited_item()
+        back, _ = text_transform(item.clip).inverted()
+        if not cur.selectionStart() <= item.layout.hit(back.map(at)) <= cur.selectionEnd():
+            self._put_cursor(at)
+        self._typed()
+
+    def clip_at(self, pos: QPoint) -> str:
+        """Id of the clip at a point of the view: the selected one if it's there, or else the
+        front one."""
+        ids = [it.clip.id for it in self.items(pos)]
+        sel = self.selected_id()
+        return sel if sel in ids else ids[0] if ids else ""
+
+    def contextMenuEvent(self, e):
+        e.accept()
+        if (any(it.drag for it in self.items_by_id.values()) or self._selecting
+                or self._panning is not None):
+            return
+        if e.reason() == QContextMenuEvent.Keyboard:
+            clip_id = self.selected_id() or ""
+            box = (self._caret_rect() if self.editing
+                   else self.items_by_id[clip_id].sceneBoundingRect() if clip_id
+                   else self.mapToScene(self.viewport().rect()).boundingRect())
+            r = self.viewport().rect()
+            at = self.mapFromScene(box.center())
+            at = QPoint(min(max(0, at.x()), r.right()), min(max(0, at.y()), r.bottom()))
+        else:
+            at = e.pos()
+            clip_id = self.clip_at(at)
+        self.menu.emit(self.viewport().mapToGlobal(at), clip_id)
 
     def mouseDoubleClickEvent(self, e):
         if self.editing and self._in_edited_text(e.position()):
@@ -830,6 +868,8 @@ class CanvasView(QGraphicsView):
                 self._typed()
             return
         self.stop_editing()
+        if e.button() == Qt.RightButton:
+            return
         super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e):

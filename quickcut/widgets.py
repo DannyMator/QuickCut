@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QValidator
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QContextMenuEvent, QValidator
 from PySide6.QtWidgets import (
-    QColorDialog, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+    QColorDialog, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QProgressBar,
     QPushButton, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
 )
 
@@ -63,6 +64,19 @@ class ColorButton(QPushButton):
         if c.isValid():
             self.set_color(c.name())
             self.picked.emit()
+
+
+class ClipList(QListWidget):
+    menu = Signal(QPoint, str)     # right-click: where on the screen, clip id ("": empty space)
+
+    def contextMenuEvent(self, e):
+        if e.reason() == QContextMenuEvent.Keyboard:
+            it = self.currentItem()
+            at = self.visualItemRect(it).center() if it else self.viewport().rect().center()
+        else:
+            at = e.pos()
+            it = self.itemAt(at)
+        self.menu.emit(self.viewport().mapToGlobal(at), it.data(Qt.UserRole) if it else "")
 
 
 class NameEditor(QStyledItemDelegate):
@@ -207,6 +221,7 @@ SHORTCUTS = [
         ("M", "Mute the preview"),
      ]),
      ("Editing", [
+        ("Right-click", "Actions for what's under the mouse"),
         ("Ctrl + I", "Import clips"),
         ("Ctrl + Shift + I", "Import audio, or the sound of a video"),
         ("Ctrl + T", "Add text at the playhead"),

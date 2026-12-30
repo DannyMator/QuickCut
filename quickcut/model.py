@@ -383,6 +383,24 @@ class Project:
             self.added.insert(self.added.index(c.id) + 1, d.id)
         return d
 
+    def _layer(self, c: Clip | AudioClip) -> tuple[list, int, int]:
+        """(the list it's in, its index there, the step that takes it one track up)"""
+        tracks, up = (self.audio, -1) if isinstance(c, AudioClip) else (self.clips, 1)
+        return tracks, tracks.index(c), up
+
+    def can_move(self, c: Clip | AudioClip) -> tuple[bool, bool]:
+        """Whether there's a track of its kind (above, below) it. Audio stays below the clips."""
+        tracks, i, up = self._layer(c)
+        return 0 <= i + up < len(tracks), 0 <= i - up < len(tracks)
+
+    def move_layer(self, c: Clip | AudioClip, where: str):
+        """where: "top", "up", "down" or "bottom", as seen on the timeline."""
+        tracks, i, up = self._layer(c)
+        last = len(tracks) - 1
+        to = {"top": last if up > 0 else 0, "up": i + up, "down": i - up,
+              "bottom": 0 if up > 0 else last}[where]
+        tracks.insert(min(max(0, to), last), tracks.pop(i))
+
     def remove_clip(self, c: Clip | AudioClip):
         (self.audio if isinstance(c, AudioClip) else self.clips).remove(c)
         self._sync_added()

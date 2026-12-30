@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Added
 - **Type on the canvas.** Double-click a text to change its words right there. Click to move the cursor, drag or Shift+click to select, and double-click to select a word. Esc or a click outside the text ends it. New texts start this way too.
 - **Split any clip.** S cuts the selected video, GIF, image or text in two at the playhead, as it already did for audio. If a clip loops, only the second part keeps repeating.

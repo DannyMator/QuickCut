@@ -77,8 +77,8 @@ jobs:
             "${{ steps.out.outputs.setup }}" "${{ steps.out.outputs.setup }}.sha256" `
             --title "QuickCut $v" --notes-file build\notes.md --latest
 
-      # The source repo is private, so the installer and the app's update manifest
-      # (latest.json) also go to the public releases repo. Needs the RELEASES_TOKEN secret:
+      # Users download from a separate releases repo, and installed copies look for updates
+      # there, so the installer and latest.json also go to it. Needs the RELEASES_TOKEN secret:
       # a fine-grained token with Contents read/write on DannyMator/quickcut-releases.
       - name: Publish to public releases repo
         if: startsWith(github.ref, 'refs/tags/')

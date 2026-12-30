@@ -15,7 +15,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INIT = os.path.join(ROOT, "quickcut", "__init__.py")
-CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
+CHANGELOG = os.path.join(ROOT, "docs", "CHANGELOG.md")
 SEMVER = re.compile(r"\d+\.\d+\.\d+")
 VERSION_LINE = re.compile(r'^__version__ = "([^"]+)"$', re.M)
 

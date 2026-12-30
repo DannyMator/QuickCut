@@ -5,6 +5,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,18 +105,31 @@ def probe(path: str) -> dict:
 
 def probe_audio(path: str) -> int | None:
     """Length in project frames of the file's first audio stream, or None without one."""
-    out = subprocess.run(
-        [ffprobe_path(), "-v", "error", "-select_streams", "a:0",
+    r = subprocess.run(
+        [ffprobe_path(), "-v", "warning", "-select_streams", "a:0",
          "-show_entries", "stream=duration:format=duration", "-of", "json", path],
-        capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
-    ).stdout
-    d = json.loads(out)
+        capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW, check=True)
+    d = json.loads(r.stdout)
     if not d.get("streams"):
         return None
-    for dur in (d["streams"][0].get("duration"), d.get("format", {}).get("duration")):
-        if dur not in (None, "N/A"):
-            return max(1, round(float(dur) * FPS))
-    return 1
+    durs = [float(dur) for dur in (d["streams"][0].get("duration"),
+                                   d.get("format", {}).get("duration"))
+            if dur not in (None, "N/A")]
+    # Raw .aac and some .mp3 files don't store their length. ffprobe then guesses it from the
+    # bitrate, which can be off by half.
+    if not durs or "Estimating duration" in r.stderr:
+        durs = [_decoded_length(path) or (durs or [0])[0]]
+    return max(1, round(durs[0] * FPS))
+
+
+def _decoded_length(path: str) -> float | None:
+    """Seconds of sound in a file, measured by decoding all of it."""
+    out = subprocess.run(
+        [ffmpeg_path(), "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-f", "null",
+         "-progress", "pipe:1", "-"],
+        capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW).stdout
+    times = re.findall(r"^out_time_us=(\d+)", out, re.M)
+    return int(times[-1]) / 1e6 if times else None
 
 
 def _upright(w: int, h: int, side_data: list[dict]) -> tuple[int, int]:

@@ -210,4 +210,4 @@ Press **F1** in the app for the full list, including mouse gestures.
 
 ---
 
-See the [changelog](CHANGELOG.md) for what's new in each version. QuickCut is proprietary software; see the [license](LICENSE). It uses FFmpeg and Qt for Python, each under its own license.
+See the [changelog](docs/CHANGELOG.md) for what's new in each version. QuickCut is proprietary software; see the [license](LICENSE). It uses FFmpeg and Qt for Python, each under its own license.

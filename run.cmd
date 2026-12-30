@@ -8,7 +8,7 @@ if exist "%DIR%.venv\Scripts\python.exe" goto found
 set "LAST=%DIR%"
 for %%I in ("%DIR%..") do set "DIR=%%~fI\"
 if not "%DIR%"=="%LAST%" goto look
-echo No .venv found. Create it as described in DEVELOPMENT.md. 1>&2
+echo No .venv found. Create it as described in docs\DEVELOPMENT.md. 1>&2
 exit /b 1
 :found
 rem -P: ignore the current folder, which may be another checkout

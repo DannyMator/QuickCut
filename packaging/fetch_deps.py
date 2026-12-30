@@ -34,8 +34,8 @@ def sha256(path: str) -> str:
 
 
 def _from_mirror(mirror: dict, name: str) -> bool:
-    """Fetch an asset from our own GitHub release with the gh CLI (works for the private
-    repo locally when logged in, and in CI with GH_TOKEN). True if it worked."""
+    """Fetch an asset from our own GitHub release with the gh CLI (needs a `gh`
+    login locally, or GH_TOKEN in CI). True if it worked."""
     gh = shutil.which("gh")
     if not gh:
         return False

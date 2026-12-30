@@ -5,6 +5,12 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Changed
+- When there's no usable audio output, the mute button says so instead of the preview just being silent. Connect one and press Play again.
+
+### Fixed
+- Raw `.aac` files, and some `.mp3` and `.flac` files, could get the wrong length, which cut off their end or added silence. Tracks already in a project keep their old length; import the file again to correct it.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

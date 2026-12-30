@@ -279,6 +279,26 @@ def test_player_without_a_sound_card(player, sounds, monkeypatch):
     player.stop()
 
 
+@ffmpeg
+def test_length_of_files_that_dont_store_it(media, tmp_path):
+    """Raw AAC, MP3 without a Xing header, and FLAC written to a pipe."""
+    d = media["dir"]
+    # loud, then silent, then loud: the bitrate changes a lot, so a guess from it is far off
+    src = "aevalsrc='(random(0)-0.5)*(lt(t,5)+gte(t,11))':s=48000:d=12"
+    aac, mp3, flac = d / "ráw.aac", d / "no xing.mp3", d / "piped.flac"
+    run_ffmpeg("-f", "lavfi", "-i", src, "-c:a", "aac", str(aac))
+    run_ffmpeg("-f", "lavfi", "-i", src, "-c:a", "libmp3lame", "-q:a", "4",
+               "-write_xing", "0", str(mp3))
+    flac.write_bytes(subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", src, "-f", "flac", "pipe:1"],
+        capture_output=True, check=True).stdout)
+    for f in (aac, mp3, flac):
+        assert probe_audio(str(f)) == pytest.approx(360, abs=3), f.name
+    # and a trimmed raw file plays the right part
+    heard = levels(comp(60, audio=[track(str(aac), 360, trim_in=300)]), tmp_path)
+    assert max(heard[:27]) < 0.05 and min(heard[33:57]) > 0.2
+
+
 # ---- editor -----------------------------------------------------------------------------
 @pytest.fixture
 def with_tone(window, sounds):  # noqa: F811
@@ -418,6 +438,21 @@ class TestEditor:
         assert sinks[-1].volume == 0
         w.toggle_play()
         assert w.player.sink is None
+
+    def test_mute_button_says_when_theres_no_output(self, with_tone, monkeypatch):
+        w, _ = with_tone
+        found = audio.open_sink
+        monkeypatch.setattr(audio, "open_sink", lambda: None)
+        w.toggle_play()
+        w.toggle_play()
+        assert "No output" in w.btn_mute.text() and "No usable audio" in w.btn_mute.toolTip()
+        w.btn_mute.toggle()                            # still there after muting and back
+        w.btn_mute.toggle()
+        assert "No output" in w.btn_mute.text()
+        monkeypatch.setattr(audio, "open_sink", found)
+        w.toggle_play()                                # connected: Play finds it
+        w.toggle_play()
+        assert w.btn_mute.text() == "🔊" and w.btn_mute.toolTip().startswith("Mute")
 
     def test_changing_the_range_after_looping_keeps_the_playhead(self, with_tone, monkeypatch):
         w, _ = with_tone

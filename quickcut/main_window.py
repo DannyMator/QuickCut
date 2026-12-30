@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self.waves = audio.WaveManager()
         self.player = audio.MixPlayer(self.play_pos, self)
         self.player.failed.connect(self.on_sound_failed)
+        self.player.output.connect(self.on_sound_output)
+        self.has_output = True         # False: the last try found no audio output
 
         self.commit_timer = QTimer(self)
         self.commit_timer.setSingleShot(True)
@@ -328,7 +330,6 @@ class MainWindow(QMainWindow):
         tr.addWidget(self.lbl_status)
         self.btn_mute = QToolButton()
         self.btn_mute.setCheckable(True)
-        self.btn_mute.setToolTip("Mute the preview (M). Doesn't change the export.")
         self.level = QSlider(Qt.Horizontal)
         self.level.setRange(0, 100)
         self.level.setFixedWidth(90)
@@ -1007,9 +1008,21 @@ class MainWindow(QMainWindow):
     def on_level(self, _=None):
         """Preview loudness and mute."""
         off = self.btn_mute.isChecked()
-        self.btn_mute.setText("🔇" if off else "🔊")
+        if self.has_output:
+            self.btn_mute.setText("🔇" if off else "🔊")
+            self.btn_mute.setToolTip("Mute the preview (M). Doesn't change the export.")
+        else:
+            self.btn_mute.setText("🔇 No output")
+            self.btn_mute.setToolTip(
+                "No usable audio output was found, so the preview is silent. Connect speakers or "
+                "headphones, then press Play again. The export still has sound.")
         self.player.set_level(0 if off else self.level.value() / 100)
         self.settings.setValue("preview_level", self.level.value())
+
+    def on_sound_output(self, ok: bool):
+        if ok != self.has_output:
+            self.has_output = ok
+            self.on_level()
 
     def on_sound_failed(self, _msg: str):
         self.lbl_status.setText("The sound preview couldn't be built (see the log)")

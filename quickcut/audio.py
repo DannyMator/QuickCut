@@ -166,6 +166,7 @@ def open_sink():
 class MixPlayer(QObject):
     """Plays the project's sound from the playhead, looping with the composition range."""
     failed = Signal(str)       # the mix couldn't be rendered
+    output = Signal(bool)      # tried to open the audio output: did it work?
 
     def __init__(self, now: Callable[[], float], parent=None):
         """now: the playhead during playback, in frames (with fractions)."""
@@ -324,13 +325,16 @@ class MixPlayer(QObject):
         self.warm = True
         self.sink = open_sink()
         if self.sink is None:
+            self.output.emit(False)
             return
         self.sink.setVolume(self.level ** 3)
         self.io = self.sink.start()
         if self.io is None:
             log.warning("The audio output didn't start: %s", self.sink.error())
             self._close_sink()
+            self.output.emit(False)
             return
+        self.output.emit(True)
         self.pos = round(self.now() * SPF)       # after start(), which may take a while
         if self.playing:
             self.pump()

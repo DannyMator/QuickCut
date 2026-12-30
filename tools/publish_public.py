@@ -1,6 +1,6 @@
 """Publish a release's installer and latest.json to the public releases repo.
 
-  python tools/publish_public.py v0.3.0              download the installer from the private
+  python tools/publish_public.py v0.3.0              download the installer from this
                                                      repo's release, then publish it
   python tools/publish_public.py v0.3.0 --dir dist   use an installer already built here (CI)
   python tools/publish_public.py v0.3.0 --manifest-only   just print latest.json

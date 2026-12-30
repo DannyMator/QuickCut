@@ -1,6 +1,6 @@
 # Developing QuickCut
 
-Internal notes: running from source, tests, building the installer and releasing. User instructions are in [README.md](README.md), and open bugs are in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+Internal notes: running from source, tests, building the installer and releasing. User instructions are in [README.md](../README.md), and open bugs are in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 QuickCut is built with Python + PySide6 (Qt), and exports with ffmpeg.
 
@@ -45,7 +45,7 @@ tests/           pytest suite (makes its own fixtures)
 tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_upgrade.py)
 .github/         CI and release workflows
 packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
-docs/            README screenshot
+docs/            changelog, known issues, these notes, README screenshot
 run.cmd          starts the app from source
 build.ps1        one-command installer build
 ```
@@ -84,10 +84,10 @@ Environment overrides (used by the tests, and handy for portable runs):
 
 `build.ps1` runs these steps in order:
 1. Runs the tests.
-2. Downloads the pinned ffmpeg build and the LGPL text, checking each against the SHA-256 in [`packaging/deps.json`](packaging/deps.json). Downloads are cached in `build\downloads`.
-3. Builds the app folder with PyInstaller ([`packaging/quickcut.spec`](packaging/quickcut.spec)).
+2. Downloads the pinned ffmpeg build and the LGPL text, checking each against the SHA-256 in [`packaging/deps.json`](../packaging/deps.json). Downloads are cached in `build\downloads`.
+3. Builds the app folder with PyInstaller ([`packaging/quickcut.spec`](../packaging/quickcut.spec)).
 4. Runs `QuickCut.exe --self-test` with Python and ffmpeg removed from PATH. The build fails if the packaged app can't find its ffmpeg, probe a clip, export, or load its icon.
-5. Compiles the installer with Inno Setup ([`packaging/quickcut.iss`](packaging/quickcut.iss)) to `dist\QuickCut-Setup-<version>.exe` (about 65 MB).
+5. Compiles the installer with Inno Setup ([`packaging/quickcut.iss`](../packaging/quickcut.iss)) to `dist\QuickCut-Setup-<version>.exe` (about 65 MB).
 
 Options: `-SkipTests`, and `-NoInstaller` (stop after `build\dist\QuickCut`).
 
@@ -111,7 +111,7 @@ Third-party licenses ship with the app as `THIRD-PARTY-NOTICES.txt`, `licenses\`
 
 Versions follow SemVer (`MAJOR.MINOR.PATCH`). `quickcut/__init__.py` is the only place the version is set.
 
-1. Make sure `CHANGELOG.md` → `## [Unreleased]` describes the changes.
+1. Make sure `docs/CHANGELOG.md` → `## [Unreleased]` describes the changes.
 2. Bump the version. This sets `__version__` and moves *Unreleased* under the new version with today's date:
    ```powershell
    .venv\Scripts\python tools\release.py bump 0.2.0
@@ -136,7 +136,7 @@ Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the ve
   .venv\Scripts\python tools\publish_public.py v0.2.0
   ```
 
-**Updating from inside the app.** An installed QuickCut downloads the installer named in `latest.json`, checks its SHA-256, closes, and runs it with `/SILENT /UPDATE=1` ([`quickcut/selfupdate.py`](quickcut/selfupdate.py)). The installer waits for QuickCut to exit, then reopens it with the same project if asked (`/REOPEN=1 /PROJECT=…`). Copies run from source open the download in the browser instead.
+**Updating from inside the app.** An installed QuickCut downloads the installer named in `latest.json`, checks its SHA-256, closes, and runs it with `/SILENT /UPDATE=1` ([`quickcut/selfupdate.py`](../quickcut/selfupdate.py)). The installer waits for QuickCut to exit, then reopens it with the same project if asked (`/REOPEN=1 /PROJECT=…`). Copies run from source open the download in the browser instead.
 
 After changing the updater or the installer script, run the real upgrade test. It installs a separate "QuickCut Upgrade Test" app, clicks through the update, and uninstalls it:
 ```powershell

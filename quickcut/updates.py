@@ -1,8 +1,9 @@
 """Update notice: read a small latest.json from the public releases repo.
 
-The source repo is private, so installers and the manifest are published to a public
-repo (RELEASES_REPO). GitHub's /releases/latest/download/<asset> URL always points at
-the newest non-prerelease, so the manifest URL never changes.
+Installers and the manifest are published to a separate repo (RELEASES_REPO), set up when
+the source repo was private. Installed copies look there, so it has to stay. GitHub's
+/releases/latest/download/<asset> URL always points at the newest non-prerelease, so the
+manifest URL never changes.
 
 latest.json:
     {"version": "0.3.0", "url": "<installer download>", "notes_url": "<release page>",

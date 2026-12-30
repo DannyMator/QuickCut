@@ -62,5 +62,5 @@ Minor issues found while reviewing the audio ([#1](https://github.com/DannyMator
 - **Result:** at the default window size the panel gets 294 px and the Clip box needs 319 px, so the right edge is cut off, including part of the colour buttons. Dragging the divider fixes it.
 - **Where:** `scroll.setMinimumWidth(290)` and `hsplit.setSizes` in `MainWindow._build_ui`.
 
-### 10. README and the release workflow say this repo is private
-- It's public now, so the comments about private releases and the reason for `quickcut-releases` are out of date. The app's update check still depends on that repo.
+### 10. The release workflow and tools say this repo is private
+- It's public now, so the comments in `.github/workflows/release.yml`, `tools/publish_public.py` and `packaging/fetch_deps.py` are out of date, and so is the original reason for `quickcut-releases`. The app's update check still depends on that repo.

@@ -1,168 +1,197 @@
 # QuickCut
 
-QuickCut is a small Windows desktop app for laying out several video, GIF and image clips on one canvas, trimming and looping them on a timeline, adding audio tracks, and exporting a single MP4. It's built with Python + PySide6 (Qt), and exports with ffmpeg.
+QuickCut is a small Windows app for combining videos, GIFs, images, text and audio on one canvas and exporting the result as a single MP4. Use it for side-by-side comparisons, looping showcases, social posts and short reels.
 
-See [SCOPE.md](SCOPE.md) for the plan to turn it into an installable app, and [CHANGELOG.md](CHANGELOG.md) for versions.
+![The QuickCut window: clips on the left, the canvas in the middle, properties on the right and the timeline below](docs/screenshot.png)
 
-## Running from source
+**What you can do with it**
 
-Requirements: Python 3.11+, with `ffmpeg` and `ffprobe` on PATH (`winget install Gyan.FFmpeg`).
+- **Arrange clips freely.** Place, resize, crop and layer clips on a canvas of any size, with presets for 16:9, 1:1, 4:5 and 9:16.
+- **Time them on a timeline.** Trim, loop, or freeze a clip on its first or last frame.
+- **Add text** with your own fonts, colours, outline and shadow.
+- **Mix sound.** Add music, keep or detach a video's own sound, and set volume and fades.
+- **Add transitions:** dip to black, blend or blur blend.
+- **Export an MP4** made from your original files, which are never changed.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m quickcut
-```
+**Contents:** [Install](#install) · [Your first video](#your-first-video) · [Using QuickCut](#using-quickcut) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting)
 
-To open a project directly: `.venv\Scripts\python -m quickcut "path\to\project.qcut"`.
+## Install
 
-## Where QuickCut keeps things
+You need 64-bit Windows 10 or 11. Everything else is included.
 
-| What | Where |
+1. Download `QuickCut-Setup-<version>.exe` from the [latest release](https://github.com/DannyMator/quickcut-releases/releases/latest).
+2. Run it. If Windows shows *"Windows protected your PC"*, choose **More info ▸ Run anyway**. The warning appears because the installer isn't code-signed.
+3. Follow the steps. You don't need administrator rights if you install just for yourself. You can also choose to add a desktop shortcut and to open `.qcut` project files with QuickCut.
+4. Open QuickCut from the Start menu.
+
+### Updates
+
+QuickCut checks for a new version when it starts and shows a bar at the top when there is one. Choose **Update** to download it while you keep working, then:
+
+- **Restart to Update** installs it and reopens your project.
+- **Later** installs it when you close QuickCut.
+
+You can also check from **Help ▸ Check for Updates…**, or turn off the automatic check with **Help ▸ Check for Updates on Startup**. Version 0.5.0 and older can't update themselves: download and run the new installer once.
+
+## Your first video
+
+1. **Choose a canvas size** under **Composition**, on the right.
+2. **Add your clips.** Drag files from File Explorer onto the window, or press **Ctrl+I**.
+3. **Arrange them.** Drag a clip on the canvas to move it, and drag a blue corner to resize it.
+4. **Set the timing.** On the timeline, drag a bar to change when the clip starts, or drag its ends to trim it.
+5. **Preview** with **Space**.
+6. **Export** with the **Export** button above the timeline, or **Ctrl+E**.
+
+Save your project with **Ctrl+S** if you want to come back to it.
+
+## Using QuickCut
+
+The window has four areas: the **Clips** list on the left, the **canvas** in the middle, the **properties** of the selected clip on the right, and the **timeline** at the bottom.
+
+### Add files
+
+Drag files onto the window, or use **+ Add** (Ctrl+I).
+
+| Type | Formats |
 |---|---|
-| Preview cache | `%LOCALAPPDATA%\QuickCut\cache`. Limit and clear it from the **Tools** menu. |
-| Log | `%LOCALAPPDATA%\QuickCut\logs\quickcut.log` (**Tools ▸ Open Log Folder**) |
-| Downloaded updates | `%LOCALAPPDATA%\QuickCut\updates`, deleted once installed |
-| Settings | Registry `HKCU\Software\QuickCut\QuickCut` |
-| ffmpeg | Bundled `ffmpeg\` next to the app first, then PATH |
+| Video | MP4, MOV, M4V, WebM, MKV, AVI |
+| GIF | GIF, set to loop when added |
+| Image | PNG, JPEG, WebP, BMP, TIFF. Transparency is kept. |
+| Audio | MP3, WAV, M4A, AAC, FLAC, Ogg, Opus, WMA, AIFF |
 
-Environment overrides (used by the tests, and handy for portable runs):
-- `QUICKCUT_DATA_DIR` moves cache, logs and settings (as an `.ini`) to another folder.
-- `QUICKCUT_FFMPEG_DIR` points to a folder that holds `ffmpeg.exe` / `ffprobe.exe`.
-- `QUICKCUT_UPDATE_URL` reads the update manifest from another URL (`file:` works too); `off` disables the update check.
+- Files dropped on the timeline start at the mouse. Dropped anywhere else, they start at 0.
+- Dropping a folder adds the files directly inside it, but not those in its subfolders.
+- To use only the sound of a video, choose **Edit ▸ Add Audio…** (Ctrl+Shift+I).
 
-## Building the installer
+### Set up the canvas
 
-```powershell
-.\build.ps1
-```
+Under **Composition**, pick a preset or type a **Width** and **Height**.
 
-`build.ps1` runs these steps in order:
-1. Runs the tests.
-2. Downloads the pinned ffmpeg build and the LGPL text, checking each against the SHA-256 in [`packaging/deps.json`](packaging/deps.json). Downloads are cached in `build\downloads`.
-3. Builds the app folder with PyInstaller ([`packaging/quickcut.spec`](packaging/quickcut.spec)).
-4. Runs `QuickCut.exe --self-test` with Python and ffmpeg removed from PATH. The build fails if the packaged app can't find its ffmpeg, probe a clip, export, or load its icon.
-5. Compiles the installer with Inno Setup ([`packaging/quickcut.iss`](packaging/quickcut.iss)) to `dist\QuickCut-Setup-<version>.exe` (about 65 MB).
+**In** and **Out** set which part of the timeline is played and exported. You can also drag the yellow markers on the ruler, or press **I** or **O** to set them at the playhead. With **Out follows longest clip** on, the end adjusts as you edit. Audio doesn't count towards it while there are clips, so long music won't leave a black ending.
 
-Options: `-SkipTests`, and `-NoInstaller` (stop after `build\dist\QuickCut`).
+### Position and resize
 
-Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+- **Move:** drag the clip. It snaps to the canvas edges, the canvas centre and other clips. Hold **Alt** to turn snapping off.
+- **Resize:** drag a **blue corner**. Hold **Shift** to change the proportions.
+- **Quick sizes:** in the Clip panel, **Fit** shows the whole clip, **Fill** covers the canvas, **100%** uses the original size and **Center** centres it.
+- **Exact values:** type the position and size in the Clip panel.
 
-What the installer does:
-- Installs per user to `%LOCALAPPDATA%\Programs\QuickCut` with no admin prompt. An admin can choose an all-users install instead.
-- Adds a Start menu entry, plus an optional desktop shortcut.
-- Registers `.qcut` files, so double-clicking a project opens it.
-- Upgrades in place.
-- Includes an uninstaller that removes the preview cache but keeps settings and logs.
+### Crop
 
-Silent install, for scripted setups:
-```powershell
-.\dist\QuickCut-Setup-0.1.0.exe /VERYSILENT /CURRENTUSER /TASKS="assoc"
-```
+- **Crop a side:** drag an **orange edge**.
+- **Move the picture inside the crop:** hold **Ctrl** and drag the clip.
+- **Scale the picture inside the crop:** hold **Ctrl** and drag a corner.
+- **Start over:** choose **Reset crop** in the Clip panel.
 
-Third-party licenses ship with the app as `THIRD-PARTY-NOTICES.txt`, `licenses\` and `_internal\ffmpeg\LICENSE.txt`.
+### Layers
 
-## Releasing
+The top track on the timeline is the front layer. Drag a bar or a clip's name up or down to reorder the layers. Clear the checkbox beside a name to leave that track out of the preview and the export.
 
-Versions follow SemVer (`MAJOR.MINOR.PATCH`). `quickcut/__init__.py` is the only place the version is set.
+### Timing, trimming and looping
 
-1. Make sure `CHANGELOG.md` → `## [Unreleased]` describes the changes.
-2. Bump the version. This sets `__version__` and moves *Unreleased* under the new version with today's date:
-   ```powershell
-   .venv\Scripts\python tools\release.py bump 0.2.0
-   ```
-3. Commit, tag and push:
-   ```powershell
-   git commit -am "Release 0.2.0"
-   ```
-   ```powershell
-   git tag v0.2.0
-   ```
-   ```powershell
-   git push origin main v0.2.0
-   ```
+- **Change when a clip starts:** drag its bar sideways.
+- **Trim:** drag either end of the bar. The grey part shows what was trimmed away, and you can drag it back at any time.
+- **Use the playhead:** **Start at playhead**, **Cut in** and **Cut out** in the Clip panel move or trim the clip to the current frame.
+- **Images and text** last 5 seconds when added. Drag either end or set **Duration** to make them any length.
 
-Pushing the tag starts **Actions ▸ Release**. It checks the tag matches the version, then runs `build.ps1` (tests, packaging, self-test, installer) on a fresh Windows runner. Finally it publishes a GitHub Release named "QuickCut 0.2.0", with the installer, its `.sha256`, and that version's changelog section as the notes.
+**Outside playback** in the Clip panel sets what a clip shows before it starts and after it ends:
 
-**Public downloads and the update notice.** This repo is private, so its releases need a GitHub login. The Release workflow therefore also publishes the installer, its `.sha256` and `latest.json` to the public [DannyMator/quickcut-releases](https://github.com/DannyMator/quickcut-releases) repo; share that repo's [latest release](https://github.com/DannyMator/quickcut-releases/releases/latest) link. The app's update check reads `https://github.com/DannyMator/quickcut-releases/releases/latest/download/latest.json`.
-- This step needs a repo secret named `RELEASES_TOKEN`: a fine-grained personal access token limited to `quickcut-releases` with **Contents: Read and write**. Without it the step is skipped with a warning.
-- To publish by hand instead (uses your own `gh` login):
-  ```powershell
-  .venv\Scripts\python tools\publish_public.py v0.2.0
-  ```
-
-**Updating from inside the app.** An installed QuickCut downloads the installer named in `latest.json`, checks its SHA-256, closes, and runs it with `/SILENT /UPDATE=1` ([`quickcut/selfupdate.py`](quickcut/selfupdate.py)). The installer waits for QuickCut to exit, then reopens it with the same project if asked (`/REOPEN=1 /PROJECT=…`). Copies run from source open the download in the browser instead.
-
-After changing the updater or the installer script, run the real upgrade test. It installs a separate "QuickCut Upgrade Test" app, clicks through the update, and uninstalls it:
-```powershell
-.venv\Scripts\python tools\test_upgrade.py
-```
-
-- **Dry run:** start **Actions ▸ Release ▸ Run workflow** on a branch. The installer is attached to the run as an artifact and nothing is published.
-- **CI:** every push to `main` runs the tests and the packaged-app self-test (**Actions ▸ CI**).
-- **ffmpeg for builds:** it's downloaded from this repo's [`deps-ffmpeg-n9.1-55`](https://github.com/DannyMator/quickcut/releases/tag/deps-ffmpeg-n9.1-55) pre-release, a mirror of the pinned BtbN build. To change ffmpeg:
-  1. Upload the new zip as a new `deps-ffmpeg-…` pre-release.
-  2. Update `packaging/deps.json` (URL, SHA-256, mirror tag).
-
-## Tests
-
-```powershell
-.venv\Scripts\python -m pytest
-```
-
-- The tests make their own small test clips with ffmpeg. They don't need any of your footage.
-- Tests marked `ffmpeg` render real video. Skip them with `-m "not ffmpeg"`.
-- Tests marked `gui` run Qt offscreen, so no window opens.
-- The suite uses a throwaway data folder, so it never touches your real settings, cache or logs.
-
-## Using the editor
-
-| Action | How |
+| Option | Result |
 |---|---|
-| Add clips | **Add Clips…** (Ctrl+I), or drop files from File Explorer on the window. Dropped on the timeline, they start at the mouse; elsewhere at 0. A dropped folder adds the files directly inside it, and a dropped `.qcut` opens. GIFs start set to loop. |
-| Images | PNG, JPEG, WebP, BMP and TIFF, with transparency. They start at 5 s; drag either end of the bar or set **Duration** to any length. **Outside playback** can show the image, or a dimmed version, before and after. |
-| Audio | Add audio files the same way, or **Edit ▸ Add Audio…** (Ctrl+Shift+I) to use only a video's sound. Tracks sit below the clips: drag to move, drag the ends to trim, drag the dots at the top to fade, **S** to split at the playhead. Volume, Normalize and looping are in the Audio panel. |
-| Sound of a video | Select the clip: the Audio panel sets its volume and fades, turns it off, or **Detach**es it to an audio track. |
-| Text | **+ Text** (Ctrl+T) adds a text at the playhead; type and style it in the Text panel. Resize it on the canvas or with **Size**. To fade it, set **Transitions** to Blend. Projects store the font's name, not the font, so another PC needs it installed too. |
-| Transitions | **Transitions** in the Clip panel: Dip to black, Blend or Blur blend, going in and out. To blend one clip into another, overlap them. |
-| Move | Drag the clip. Clips snap to canvas edges, the canvas centre and other clips (**Alt** = no snap). |
-| Resize | Drag a **blue corner**. Aspect ratio is locked; **Shift** = free. |
-| Mask / crop | Drag an **orange edge**. |
-| Move image inside mask | **Ctrl**+drag the clip. |
-| Scale image inside mask | **Ctrl**+drag a corner (corners turn orange while Ctrl is held). |
-| Timing | On the timeline, drag a bar to change when the clip starts, or drag its ends to trim it. The grey part of a bar is what was trimmed away. **Outside playback** in the Clip panel sets what shows **Before** (Hidden / Hold / Hold dimmed) and **After** (the same, or Loop until comp end). |
-| Composition range | Yellow markers on the ruler, or **I** / **O** at the playhead. |
-| Layers | The top track is the top layer. Drag a bar or a clip name up/down to reorder; the checkbox in front of the name turns the track on or off. |
-| Timeline view | Wheel zooms at the mouse, **Shift**+wheel or middle-drag pans, **F** with the mouse over the timeline fits the composition range. Over the clip names, the wheel scrolls the tracks. |
-| Export | **Export** button on the right above the timeline, or Ctrl+E. H.264, CRF 18, 30 fps, with AAC sound if there is any. |
+| Hidden | Nothing |
+| Hold first frame / Hold last frame | Freezes on that frame |
+| Dimmed | The same freeze, darkened by half |
+| Loop until comp end (After only) | Repeats the trimmed clip until the **Out** point |
 
-More keys: Space play/pause · ←/→ step one frame (Shift = 10) · Home go to comp in · M mute preview · Del remove ·
-Ctrl+D duplicate · Ctrl+Z / Ctrl+Y undo/redo · F fit view · wheel zoom · middle-drag pan · Ctrl+S save.
+For images and text, the choices are **Hidden**, **Show image** and **Show image, dimmed**.
 
-The full list is in the app under **Help ▸ Keyboard & Mouse Shortcuts** (F1).
+### Text
 
-## Layout
+Press **Ctrl+T** or **+ Text** to add text at the playhead, then type in the Text panel. There you can set the font, size, bold, italic, colour, alignment, outline and shadow. You can move, resize, layer and trim text like an image.
 
-```
-quickcut/        app package
-  model.py       project/clip data, timing math, JSON
-  export.py      project -> ffmpeg filter graph
-  media.py       ffmpeg lookup, ffprobe, preview proxies, frame cache
-  audio.py       waveforms, normalize, sound preview (plays the export's own mix)
-  paths.py       data folder, settings, preview cache housekeeping
-  applog.py      log file and crash dialog
-  updates.py     update check (latest.json from quickcut-releases)
-  selfupdate.py  download an update and hand over to the installer
-  resources/     app icon
-  canvas.py      canvas view and clip handles
-  timeline.py    timeline widget
-  sound_panel.py Audio panel
-  text.py        draws text clips as images
-  text_panel.py  Text panel
-  main_window.py window, panels, file + export
-tests/           pytest suite (makes its own fixtures)
-tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_upgrade.py)
-.github/         CI and release workflows
-packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
-build.ps1        one-command installer build
-```
+- To fade text in or out, set its **Transitions** to **Blend**.
+- Projects store the font's name, not the font itself. To edit a project on another PC, install the font there too.
+- Finish the wording and style before you crop a text. Changes that alter its size remove the crop.
+- Outlines are rounded when you resize a text, so check **Outline** afterwards, especially if you made the text much smaller.
+- To undo adding a text, use **Edit ▸ Undo**. While you're typing, Ctrl+Z only undoes the typing.
+
+### Transitions
+
+Under **Transitions** in the Clip panel, choose how the clip appears (**In**) and disappears (**Out**), and how long that takes:
+
+- **Dip to black** fades from or to black.
+- **Blend** fades from or to whatever is below the clip.
+- **Blur blend** does the same while going out of focus.
+
+To blend one clip into another, overlap them on the timeline.
+
+### Sound
+
+Audio tracks sit below the clips on the timeline and show their waveform. Move and trim them like any other clip. Select a track to see its **Audio** panel:
+
+- **Volume:** 0 dB leaves the sound as it is. **Normalize** makes it as loud as it can be without distorting.
+- **Fades:** set **Fade in** and **Fade out**, or drag the dots at the top of the track. A fade out finishes at the **Out** point if the track runs past it.
+- **Loop until comp end** repeats the track.
+- **Split** (**S**) cuts the track in two at the playhead. If the track loops, only the second half keeps repeating, so avoid splitting it if you want the whole sound to repeat.
+
+**A video's own sound** is included when you add the video. Select the clip to change its volume and fades, clear **Use the video's sound** to silence it, or choose **Detach** to move the sound to its own audio track.
+
+The speaker button (**M**) and the slider beside **Export** only change what you hear in the preview, not the exported video.
+
+### Preview and move around
+
+| | Canvas | Timeline |
+|---|---|---|
+| Zoom | Wheel | Wheel |
+| Pan | Middle-drag | Middle-drag, or Shift+wheel |
+| Fit in view | **F** | **F**, with the mouse over the timeline |
+
+Click or drag on the ruler to move the playhead. **Space** plays and pauses, and **←** and **→** step one frame. The preview uses smaller copies of your clips, so exports look sharper.
+
+### Save and open projects
+
+**Ctrl+S** saves your project as a `.qcut` file. Open it again by double-clicking it, dropping it on the window, or using **File ▸ Open Recent**.
+
+A project links to your clips and doesn't contain them. To move a project or copy it to another PC, move the clips with it and keep them in the same place relative to the `.qcut` file.
+
+### Export
+
+Choose **Export** (Ctrl+E), then a name and folder. When it's done, **Show in folder** opens the video's location.
+
+Exports are high-quality H.264 MP4 files at 30 frames per second, in the canvas size, with AAC stereo sound if the project has any. You need at least one visible clip, so a project with only audio can't be exported.
+
+## Shortcuts
+
+Press **F1** in the app for the full list, including mouse gestures.
+
+| Playback | | Editing | | Project | |
+|---|---|---|---|---|---|
+| Space | Play or pause | Ctrl+I | Add clips | Ctrl+N | New |
+| ← / → | Step 1 frame | Ctrl+Shift+I | Add audio | Ctrl+O | Open |
+| Shift+← / → | Step 10 frames | Ctrl+T | Add text | Ctrl+S | Save |
+| Home | Go to the In point | Ctrl+D | Duplicate | Ctrl+Shift+S | Save as |
+| I / O | Set In / Out | S | Split audio | Ctrl+E | Export |
+| M | Mute the preview | Delete | Remove | F | Fit in view |
+| | | Ctrl+Z / Ctrl+Y | Undo / redo | F1 | All shortcuts |
+
+## Troubleshooting
+
+**"These files weren't found" when opening a project.** The clips were moved, renamed or deleted. Put them back where they were, or in the same place relative to the project file, then open the project again.
+
+**There's no sound in the preview.** Check that the preview isn't muted (**M**) and that Windows has a working sound output. The export includes the sound either way.
+
+**A video from an older project is silent.** Projects saved with 0.6.0 or older keep their videos silent. Select the clip and turn on **Use the video's sound**.
+
+**An `.aac` track ends in silence.** The length of these files can be misread. Trim the end of the track, or convert the file to M4A or WAV first.
+
+**The properties on the right are cut off.** Drag the divider between the canvas and the panel to make it wider.
+
+**QuickCut uses a lot of disk space.** It stores preview copies of your clips, up to 2 GB by default. Change that with **Tools ▸ Preview Cache Limit…**, or delete them with **Tools ▸ Clear Preview Cache…**. Your clips and projects aren't affected.
+
+**Something went wrong.** **Tools ▸ Open Log Folder** shows the log file, which helps when you report a problem.
+
+**Uninstalling.** Remove QuickCut from Windows **Settings ▸ Apps**. This deletes the previews and keeps your projects, settings and logs.
+
+---
+
+See the [changelog](CHANGELOG.md) for what's new in each version. QuickCut is proprietary software; see the [license](LICENSE). It uses FFmpeg and Qt for Python, each under its own license.

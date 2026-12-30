@@ -94,6 +94,15 @@ def self_test(report: str) -> int:
         from .main_window import app_icon
         lines.append(f"icon {not app_icon().isNull()}")
         ok &= not app_icon().isNull()
+        from PySide6.QtGui import QFontDatabase
+
+        from .model import TextStyle
+        from .text import draw
+        QFontDatabase.addApplicationFont(     # offscreen Qt doesn't look for fonts itself
+            os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", "arial.ttf"))
+        letters = [draw(TextStyle(t)) for t in "il"]      # empty boxes would be the same
+        lines.append(f"text {letters[0] != letters[1]}")
+        ok &= letters[0] != letters[1]
         # Sound preview: Qt Multimedia is bundled and loads (a build server has no output)
         from PySide6.QtMultimedia import QMediaDevices
 

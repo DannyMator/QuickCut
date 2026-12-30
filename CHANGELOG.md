@@ -10,13 +10,14 @@ All notable changes to QuickCut are listed here. Versions follow
 - **Volume, fades and Normalize** for every audio track. Drag the dots on a track, or type a time, to fade in and out. A fade out ends with the composition if that comes first, so long music doesn't stop abruptly.
 - **Sound of video clips.** Videos you add keep their sound, with the same volume and fade controls. **Detach** moves it to an audio track.
 - **Sound in the preview**, with its own loudness slider and mute button (M) that don't change the export.
+- **Text.** **+ Text** (Ctrl+T) adds a text at the playhead. Set the font, size, colour, alignment, outline and shadow in the Text panel. It moves, resizes, layers and trims like an image, and the transitions fade it in and out.
 - **Transitions.** Each clip can appear and disappear with a dip to black, a blend, or a blur blend. Overlap two clips to blend one into the other.
 
 ### Changed
 - Exports include sound (AAC, 48 kHz stereo) when the project has any. Clips in projects saved with 0.6.0 or older stay silent until you turn on **Use the video's sound**.
 - "Out follows longest clip" ignores audio while there are clips, so music doesn't add black at the end.
 - Clicking the ruler during playback continues from there.
-- Projects with audio or transitions open in 0.6.0, but without them.
+- Projects with audio or transitions open in 0.6.0, but without them. Texts show up there as missing files.
 
 ## [0.6.0] - 2026-12-23
 

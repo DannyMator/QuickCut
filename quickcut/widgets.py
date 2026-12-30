@@ -162,6 +162,7 @@ SHORTCUTS = [
      ("Editing", [
         ("Ctrl + I", "Add clips"),
         ("Ctrl + Shift + I", "Add audio, or the sound of a video"),
+        ("Ctrl + T", "Add text at the playhead"),
         ("S", "Split the selected audio track at the playhead"),
         ("Drop files on the window", "Add them, starting at 0"),
         ("Drop files on the timeline", "Add them, starting at the mouse"),

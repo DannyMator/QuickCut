@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import os
 import subprocess
 import uuid
@@ -12,7 +13,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShort
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox,
+    QMessageBox, QPlainTextEdit,
     QProgressDialog, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
@@ -26,10 +27,12 @@ from .media import (
     probe_audio,
 )
 from .model import (
-    AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, STILL_MODES, TRANSITIONS, AudioClip,
-    Clip, Project, fmt_time, is_audio, is_image,
+    AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, MAX_TEXT_SIZE, STILL_MODES, TRANSITIONS,
+    AudioClip, Clip, Project, TextStyle, fmt_time, is_audio, is_image,
 )
 from .sound_panel import SoundPanel
+from .text import TextImages, fit_clip
+from .text_panel import TextPanel
 from .timeline import Timeline
 from .widgets import ShortcutsDialog, TimeSpin, UpdateBar
 
@@ -80,6 +83,7 @@ class MainWindow(QMainWindow):
         self.clock = QElapsedTimer()
         self.play_from = 0.0
 
+        self.texts = TextImages()
         self.waves = audio.WaveManager()
         self.player = audio.MixPlayer(self.play_pos, self)
         self.player.failed.connect(self.on_sound_failed)
@@ -106,7 +110,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_actions()
         self.setAcceptDrops(True)
-        for w in self.findChildren(QLineEdit):   # or fields would take dropped files as text
+        for w in self.findChildren(QLineEdit) + self.findChildren(QPlainTextEdit):   # or fields would take dropped files as text
             w.setAcceptDrops(False)
         self.set_project(Project(), None)
         self.resize(1600, 950)
@@ -127,6 +131,7 @@ class MainWindow(QMainWindow):
         lv.addWidget(self.clip_list, 1)
         row = QHBoxLayout()
         for text, tip, fn in (("+ Add", "Add clips (Ctrl+I)", self.add_clips),
+                              ("+ Text", "Add text at the playhead (Ctrl+T)", self.add_text),
                               ("Remove", "Remove selected (Del)", self.remove_clip)):
             b = QPushButton(text)
             b.setToolTip(tip)
@@ -169,6 +174,9 @@ class MainWindow(QMainWindow):
         cf.addRow("Length", self.comp_len)
         pv.addWidget(comp)
 
+        self.text_box = TextPanel()
+        self.text_box.edited.connect(self.on_text_edited)
+        pv.addWidget(self.text_box)
         self.clip_box = QGroupBox("Clip")
         self.clip_form = f = QFormLayout(self.clip_box)
         self.lbl_name = QLabel()
@@ -392,6 +400,7 @@ class MainWindow(QMainWindow):
         act("Redo", "Ctrl+Shift+Z", self.redo)
         a_add = act("Add Clips…", "Ctrl+I", self.add_clips)
         a_add_audio = act("Add Audio…", "Ctrl+Shift+I", self.add_audio)
+        a_add_text = act("Add Text", "Ctrl+T", self.add_text)
         a_dup = act("Duplicate", "Ctrl+D", self.duplicate_clip)
         a_split = act("Split Audio at Playhead", "S", self.split_audio)
         a_fit = act("Fit View", "F", self.fit_view)
@@ -412,7 +421,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         m.addActions([a_undo, a_redo])
         m.addSeparator()
-        m.addActions([a_add, a_add_audio, a_dup, a_split])
+        m.addActions([a_add, a_add_audio, a_add_text, a_dup, a_split])
         m.addAction("Remove Clip", self.remove_clip)
         m = mb.addMenu("&View")
         m.addAction(a_fit)
@@ -446,6 +455,7 @@ class MainWindow(QMainWindow):
     def set_project(self, project: Project, path: str | None):
         self.stop()
         self.find_sound(project)
+        self.draw_texts(project)
         self.project = project
         self.project_path = path
         self.canvas.set_project(project)
@@ -461,7 +471,16 @@ class MainWindow(QMainWindow):
         self.timeline.fit()
         QTimer.singleShot(0, self.canvas.fit)
 
+    def draw_texts(self, project: Project):
+        """Make sure every text clip has its image, in the size it has on this PC."""
+        for c in project.clips:
+            if c.text:
+                c.path, info = self.texts.get(c.text)
+                self.proxies.add(c.path, info)
+                fit_clip(c, info.w, info.h)
+
     def request_previews(self):
+        self.draw_texts(self.project)
         for c in self.project.clips:
             self.proxies.request(c.path)
         for c in self.project.audio:
@@ -517,6 +536,7 @@ class MainWindow(QMainWindow):
 
     def commit(self):
         self.commit_timer.stop()
+        self.redraw_scaled_texts()
         s = self.project.dumps()
         if self.history and self.history[self.hist_i] == s:
             return
@@ -530,6 +550,7 @@ class MainWindow(QMainWindow):
     def _restore(self, s: str):
         sel = self.selected_id()
         self.project = Project.loads(s)
+        self.draw_texts(self.project)
         self.apply_proxy_counts()
         self.refresh_all(sel)
 
@@ -609,9 +630,9 @@ class MainWindow(QMainWindow):
         self._loading = True
         self.clip_list.clear()
         for c in self.project.clips_by_added():
-            it = QListWidgetItem(c.name)
+            it = QListWidgetItem(f"T  {c.name}" if c.text else c.name)
             it.setData(Qt.UserRole, c.id)
-            it.setToolTip(c.path)
+            it.setToolTip(c.text.text if c.text else c.path)
             self.clip_list.addItem(it)
         for c in self.project.audio:
             it = QListWidgetItem(f"♪ {c.name}")
@@ -835,6 +856,62 @@ class MainWindow(QMainWindow):
         self.edited(True)
 
     # =====================================================================
+    # Text
+    # =====================================================================
+    def add_text(self):
+        """Add a text in the middle of the canvas, starting at the playhead."""
+        p = self.project
+        was_empty = not p.clips
+        c = Clip(path="", src_w=1, src_h=1, src_frames=1, x=p.width / 2, y=p.height / 2, w=1, h=1,
+                 trim_out=STILL_FRAMES, start=self.t, has_audio=False,
+                 text=TextStyle(size=min(MAX_TEXT_SIZE, max(12, round(p.height * 0.09)))))
+        p.add_clip(c)
+        self.draw_texts(p)
+        p.refresh_auto()
+        if was_empty:
+            self.timeline.fit()
+        self.refresh_all(c.id)
+        self.commit()
+        self.text_box.start_typing()
+
+    def on_text_edited(self):
+        c = self.selected_clip()
+        if not c or not c.text:
+            return
+        self.draw_texts(self.project)
+        self.canvas.items_by_id[c.id].sync()
+        for i in range(self.clip_list.count()):
+            it = self.clip_list.item(i)
+            if it.data(Qt.UserRole) == c.id:
+                it.setText(f"T  {c.name}")
+                it.setToolTip(c.text.text)
+        self.edited(False)
+        self.commit_later()
+
+    def redraw_scaled_texts(self):
+        """After resizing a text, draw it again at that font size, so it's sharp."""
+        for c in self.project.clips:
+            masked = c.crop_l or c.crop_t or c.crop_r or c.crop_b
+            if not c.text or masked or abs(c.h / c.src_h - 1) < 0.01:
+                continue
+            size = min(MAX_TEXT_SIZE, max(4, round(c.text.size * c.h / c.src_h)))
+            if size == c.text.size:
+                continue
+            stretch = (c.w / c.src_w) / (c.h / c.src_h)
+            c.text.outline = round(c.text.outline * size / c.text.size)
+            c.text.size = size
+            c.path, info = self.texts.get(c.text)
+            self.proxies.add(c.path, info)
+            c.src_w, c.src_h = info.w, info.h
+            c.w = round(info.w * (1 if abs(stretch - 1) < 0.03 else stretch))
+            c.h = info.h
+            item = self.canvas.items_by_id.get(c.id)
+            if item:
+                item.sync()
+                self.canvas.show_frame(self.t)
+            self.load_clip_props()
+
+    # =====================================================================
     # Sound
     # =====================================================================
     def on_sound_edited(self):
@@ -939,6 +1016,7 @@ class MainWindow(QMainWindow):
     def load_clip_props(self):
         item = self.selected()
         self.sound_box.load(item)
+        self.text_box.load(item if isinstance(item, Clip) else None)
         self.clip_box.setVisible(not isinstance(item, AudioClip))
         c = self.selected_clip()
         self.clip_box.setEnabled(c is not None)
@@ -946,9 +1024,9 @@ class MainWindow(QMainWindow):
             self.lbl_name.setText("<i>No clip selected</i>")
             self.lbl_src.setText("")
             return
-        self.lbl_name.setText(f"<b>{c.name}</b>")
+        self.lbl_name.setText(f"<b>{html.escape(c.name)}</b>")
         self.show_clip_kind(c.is_still)
-        self.lbl_src.setText(f"Source {c.src_w}×{c.src_h}, "
+        self.lbl_src.setText("Text" if c.text else f"Source {c.src_w}×{c.src_h}, "
                              + ("image" if c.is_still else f"{c.src_frames / FPS:.2f}s"))
         for w, v in ((self.sx, c.x), (self.sy, c.y), (self.sw, c.w), (self.sh, c.h),
                      (self.cl, c.crop_l), (self.ct, c.crop_t), (self.cr, c.crop_r),
@@ -1214,7 +1292,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Open failed", f"{path}\n\n{e}")
             self.remove_recent(path)
             return False
-        missing = [c.path for c in p.tracks() if not os.path.exists(c.path)]
+        missing = [c.path for c in p.tracks()
+                   if not getattr(c, "text", None) and not os.path.exists(c.path)]
         if missing:
             log.warning("Missing clips in %s: %s", path, missing)
             QMessageBox.warning(self, "Missing clips", "These files weren't found:\n\n"
@@ -1489,6 +1568,7 @@ class MainWindow(QMainWindow):
         self.proxies.stop()
         self.waves.stop()
         self.player.close()
+        self.texts.close()
         if self.install_on_close:
             self.install_on_close = False
             self.install_update()

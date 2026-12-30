@@ -241,6 +241,8 @@ class Timeline(QWidget):
             p.setPen(QColor(220, 220, 220) if c.visible else COL_HIDDEN)
             name_w = LABEL_W - CHECK_W - 6
             name = f"♪ {c.name}" if isinstance(c, AudioClip) else c.name
+            if not isinstance(c, AudioClip) and c.text:
+                name = f"T  {c.name}"
             p.drawText(QRectF(CHECK_W, y, name_w, ROW_H), Qt.AlignVCenter | Qt.AlignLeft,
                        p.fontMetrics().elidedText(name, Qt.ElideMiddle, name_w))
             opt = QStyleOptionButton()

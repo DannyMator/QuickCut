@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, asdict
 
 FPS = 30
 STILL_FRAMES = FPS * 5     # length of a newly added image
+MAX_TEXT_SIZE = 1000       # pixels
 MIN_DB, MAX_DB = -60.0, 24.0       # volume range; the bottom of it is silence
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma",
               ".aif", ".aiff")
@@ -84,8 +85,23 @@ class Timed:
 
 
 @dataclass
+class TextStyle:
+    """What a text clip says and how it looks. Sizes are canvas pixels."""
+    text: str = "Text"
+    font: str = "Arial"
+    size: int = 96
+    bold: bool = False
+    italic: bool = False
+    color: str = "#ffffff"
+    align: str = "center"      # left, center or right
+    outline: int = 0
+    outline_color: str = "#000000"
+    shadow: bool = False
+
+
+@dataclass
 class Clip(Timed):
-    path: str
+    path: str                  # text clips: the drawn image, only valid in this session
     src_w: int
     src_h: int
     src_frames: int            # length of the source in project frames (images: 1, unused)
@@ -112,12 +128,19 @@ class Clip(Timed):
     trans_in_len: int = FPS // 2
     trans_out: str = "none"    # how it disappears
     trans_out_len: int = FPS // 2
+    text: TextStyle | None = None   # set for text clips
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     @property
     def is_still(self) -> bool:
-        """An image: trim_in stays 0 and trim_out is its length, with no upper limit."""
-        return is_image(self.path)
+        """An image or text: trim_in stays 0 and trim_out is its length, with no upper limit."""
+        return self.text is not None or is_image(self.path)
+
+    @property
+    def name(self) -> str:
+        if self.text:
+            return " ".join(self.text.text.split()) or "Text"
+        return os.path.basename(self.path)
 
     @property
     def crop_w(self) -> int:
@@ -183,6 +206,9 @@ class Clip(Timed):
         d.setdefault("after", "loop" if loop else outside)
         # up to 0.6.0: exports were silent, so older projects stay silent until unmuted
         d.setdefault("muted", "has_audio" not in d)
+        if d.get("text"):
+            d["text"] = TextStyle(**{k: v for k, v in d["text"].items()
+                                     if k in TextStyle.__dataclass_fields__})
         return Clip(**{k: v for k, v in d.items() if k in Clip.__dataclass_fields__})
 
 
@@ -293,6 +319,9 @@ class Project:
         d = asdict(self)
         if base_dir:
             for c in d["clips"] + d["audio"]:
+                if c.get("text"):
+                    c["path"] = ""       # drawn again when opened
+                    continue
                 try:
                     c["rel_path"] = os.path.relpath(c["path"], base_dir)
                 except ValueError:  # different drive

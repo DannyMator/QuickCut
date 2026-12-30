@@ -8,6 +8,9 @@ from dataclasses import dataclass, field, asdict
 
 FPS = 30
 STILL_FRAMES = FPS * 5     # length of a newly added image
+MIN_DB, MAX_DB = -60.0, 24.0       # volume range; the bottom of it is silence
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma",
+              ".aif", ".aiff")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff")
 
 
@@ -15,48 +18,17 @@ def is_image(path: str) -> bool:
     return path.lower().endswith(IMAGE_EXTS)
 
 
-@dataclass
-class Clip:
-    path: str
-    src_w: int
-    src_h: int
-    src_frames: int            # length of the source in project frames (images: 1, unused)
-    x: float = 0.0             # canvas position of the cropped region (top-left)
-    y: float = 0.0
-    w: float = 0.0             # displayed size of the cropped region on canvas
-    h: float = 0.0
-    crop_l: int = 0            # crop in source pixels
-    crop_t: int = 0
-    crop_r: int = 0
-    crop_b: int = 0
-    trim_in: int = 0           # source frame (inclusive)
-    trim_out: int = 0          # source frame (exclusive)
-    start: int = 0             # composition frame where trim_in plays
-    before: str = "hidden"     # shown before playback, see BEFORE_MODES
-    after: str = "hidden"      # shown after playback, see AFTER_MODES
-    visible: bool = True
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+def is_audio(path: str) -> bool:
+    return path.lower().endswith(AUDIO_EXTS)
+
+
+class Timed:
+    """Timing shared by everything that has a track: clips and audio."""
+    is_still = False
 
     @property
     def name(self) -> str:
         return os.path.basename(self.path)
-
-    @property
-    def is_still(self) -> bool:
-        """An image: trim_in stays 0 and trim_out is its length, with no upper limit."""
-        return is_image(self.path)
-
-    @property
-    def crop_w(self) -> int:
-        return max(1, self.src_w - self.crop_l - self.crop_r)
-
-    @property
-    def crop_h(self) -> int:
-        return max(1, self.src_h - self.crop_t - self.crop_b)
-
-    @property
-    def loops(self) -> bool:
-        return self.after == "loop"
 
     @property
     def is_cut(self) -> bool:
@@ -91,6 +63,78 @@ class Clip:
             lt %= self.length
         return self.trim_in + lt
 
+    # ---- sound -------------------------------------------------------------
+    @property
+    def has_sound(self) -> bool:
+        """Whether it can be heard at all (volume aside)."""
+        return self.visible
+
+    def sound_span(self, comp_in: int, comp_out: int) -> tuple[int, int] | None:
+        """Composition frames (from, to) where it's heard, or None."""
+        a = max(self.start, comp_in)
+        b = comp_out if self.loops else min(self.end(), comp_out)
+        return (a, b) if self.has_sound and b > a else None
+
+    def fades(self, span: tuple[int, int]) -> tuple[int, int]:
+        """Fade lengths that fit in the span. They run from its first and to its last frame, so
+        music that is cut off by the end of the composition still fades out."""
+        n = span[1] - span[0]
+        fade_in = min(self.fade_in, n)
+        return fade_in, min(self.fade_out, n - fade_in)
+
+
+@dataclass
+class Clip(Timed):
+    path: str
+    src_w: int
+    src_h: int
+    src_frames: int            # length of the source in project frames (images: 1, unused)
+    x: float = 0.0             # canvas position of the cropped region (top-left)
+    y: float = 0.0
+    w: float = 0.0             # displayed size of the cropped region on canvas
+    h: float = 0.0
+    crop_l: int = 0            # crop in source pixels
+    crop_t: int = 0
+    crop_r: int = 0
+    crop_b: int = 0
+    trim_in: int = 0           # source frame (inclusive)
+    trim_out: int = 0          # source frame (exclusive)
+    start: int = 0             # composition frame where trim_in plays
+    before: str = "hidden"     # shown before playback, see BEFORE_MODES
+    after: str = "hidden"      # shown after playback, see AFTER_MODES
+    visible: bool = True
+    has_audio: bool | None = None   # the file has sound; None = not looked at yet
+    muted: bool = False        # leave the file's own sound out
+    volume: float = 0.0        # dB, see MIN_DB / MAX_DB
+    fade_in: int = 0           # frames
+    fade_out: int = 0
+    trans_in: str = "none"     # how it appears, see TRANSITIONS
+    trans_in_len: int = FPS // 2
+    trans_out: str = "none"    # how it disappears
+    trans_out_len: int = FPS // 2
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+
+    @property
+    def is_still(self) -> bool:
+        """An image: trim_in stays 0 and trim_out is its length, with no upper limit."""
+        return is_image(self.path)
+
+    @property
+    def crop_w(self) -> int:
+        return max(1, self.src_w - self.crop_l - self.crop_r)
+
+    @property
+    def crop_h(self) -> int:
+        return max(1, self.src_h - self.crop_t - self.crop_b)
+
+    @property
+    def loops(self) -> bool:
+        return self.after == "loop"
+
+    @property
+    def has_sound(self) -> bool:
+        return self.visible and bool(self.has_audio) and not self.muted
+
     def display_at(self, t: int):
         """(source frame, mode) shown at composition frame t, or None if nothing shows.
         mode is 'play', 'hold' or 'hold_dim'."""
@@ -103,6 +147,33 @@ class Clip:
                       else (self.trim_out - 1, self.after))
         return (held, mode) if mode in HOLD_MODES else None
 
+    def transitions(self, comp_in: int, comp_out: int) -> tuple[int, int, int, int] | None:
+        """(first frame shown, frame after the last, transition in length, out length) inside
+        the comp range, held frames and loops included; None if it never shows."""
+        a = comp_in if self.before in HOLD_MODES else max(self.start, comp_in)
+        b = comp_out if self.after != "hidden" else min(self.end(), comp_out)
+        if not self.visible or b <= a:
+            return None
+        n_in = min(self.trans_in_len, b - a - 1) if self.trans_in != "none" else 0
+        n_out = min(self.trans_out_len, b - a - 1 - n_in) if self.trans_out != "none" else 0
+        return a, b, n_in, n_out
+
+    def transition_at(self, t: int, comp_in: int, comp_out: int) -> tuple[str, float]:
+        """(kind, how far the clip has appeared: 0..1) at composition frame t."""
+        shown = self.transitions(comp_in, comp_out)
+        if shown:
+            a, b, n_in, n_out = shown
+            if a <= t < a + n_in:
+                return self.trans_in, (t - a) / n_in
+            if b - 1 - n_out < t < b:
+                return self.trans_out, (b - 1 - t) / n_out
+        return "none", 1.0
+
+    @property
+    def blur(self) -> float:
+        """Strongest blur of a blur blend: standard deviation in canvas pixels."""
+        return max(1.0, min(self.w, self.h) * BLUR_SHARE)
+
     @staticmethod
     def from_dict(d: dict) -> "Clip":
         d = dict(d)
@@ -110,7 +181,33 @@ class Clip:
         outside, loop = d.pop("outside", "hidden"), d.pop("loop", False)
         d.setdefault("before", outside)
         d.setdefault("after", "loop" if loop else outside)
+        # up to 0.6.0: exports were silent, so older projects stay silent until unmuted
+        d.setdefault("muted", "has_audio" not in d)
         return Clip(**{k: v for k, v in d.items() if k in Clip.__dataclass_fields__})
+
+
+@dataclass
+class AudioClip(Timed):
+    """Sound on a track of its own: an audio file, or the sound of a video."""
+    path: str
+    src_frames: int            # length of the source in project frames
+    trim_in: int = 0           # source frame (inclusive)
+    trim_out: int = 0          # source frame (exclusive)
+    start: int = 0             # composition frame where trim_in plays
+    loop: bool = False         # repeat until the end of the composition
+    visible: bool = True       # the track is on
+    volume: float = 0.0        # dB
+    fade_in: int = 0           # frames
+    fade_out: int = 0
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+
+    @property
+    def loops(self) -> bool:
+        return self.loop
+
+    @staticmethod
+    def from_dict(d: dict) -> "AudioClip":
+        return AudioClip(**{k: v for k, v in d.items() if k in AudioClip.__dataclass_fields__})
 
 
 # value -> label for the "Outside playback" dropdowns
@@ -131,6 +228,13 @@ STILL_MODES = {            # images, both before and after
     "hold_dim": "Show image, dimmed",
 }
 HOLD_MODES = ("hold", "hold_dim")
+TRANSITIONS = {
+    "none": "None",
+    "dip": "Dip to black",
+    "blend": "Blend",
+    "blur": "Blur blend",
+}
+BLUR_SHARE = 0.04  # blur blend: strongest blur, as a share of the clip's shorter side
 DIM_FACTOR = 0.5   # "dimmed" = 50% black over the frame
 
 
@@ -143,6 +247,7 @@ class Project:
     comp_auto: bool = True     # comp_out follows the longest clip
     clips: list[Clip] = field(default_factory=list)  # bottom -> top
     added: list[str] = field(default_factory=list)   # clip ids in the order they were added
+    audio: list[AudioClip] = field(default_factory=list)   # audio tracks, top -> bottom
 
     def __post_init__(self):
         self._sync_added()
@@ -157,30 +262,37 @@ class Project:
         self.clips.insert(len(self.clips) if index is None else index, c)
         self._sync_added()
 
-    def remove_clip(self, c: Clip):
-        self.clips.remove(c)
+    def remove_clip(self, c: Clip | AudioClip):
+        (self.audio if isinstance(c, AudioClip) else self.clips).remove(c)
         self._sync_added()
+
+    def tracks(self) -> list[Clip | AudioClip]:
+        """Everything on the timeline."""
+        return [*self.clips, *self.audio]
 
     def clips_by_added(self) -> list[Clip]:
         self._sync_added()
         return sorted(self.clips, key=lambda c: self.added.index(c.id))
 
     def auto_out(self) -> int:
-        ends = [c.end() for c in self.clips if c.visible]
+        """End of the longest clip. Audio only counts when there's nothing to see, so music
+        longer than the video doesn't add black at the end."""
+        ends = ([c.end() for c in self.clips if c.visible]
+                or [c.end() for c in self.audio if c.visible])
         return max(ends) if ends else FPS * 10
 
     def refresh_auto(self):
         if self.comp_auto:
             self.comp_out = max(self.comp_in + 1, self.auto_out())
 
-    def find(self, clip_id: str | None) -> Clip | None:
-        return next((c for c in self.clips if c.id == clip_id), None)
+    def find(self, clip_id: str | None) -> Clip | AudioClip | None:
+        return next((c for c in self.tracks() if c.id == clip_id), None)
 
     # ---- serialisation -------------------------------------------------
     def to_dict(self, base_dir: str | None = None) -> dict:
         d = asdict(self)
         if base_dir:
-            for c in d["clips"]:
+            for c in d["clips"] + d["audio"]:
                 try:
                     c["rel_path"] = os.path.relpath(c["path"], base_dir)
                 except ValueError:  # different drive
@@ -193,17 +305,20 @@ class Project:
     @staticmethod
     def from_dict(d: dict, base_dir: str | None = None) -> "Project":
         d = dict(d)
-        clips = []
-        for c in d.pop("clips", []):
+
+        def located(c: dict) -> dict:
             c = dict(c)
             rel = c.pop("rel_path", None)
             if not os.path.exists(c["path"]) and rel and base_dir:
                 cand = os.path.normpath(os.path.join(base_dir, rel))
                 if os.path.exists(cand):
                     c["path"] = cand
-            clips.append(Clip.from_dict(c))
+            return c
+
+        clips = [Clip.from_dict(located(c)) for c in d.pop("clips", [])]
+        audio = [AudioClip.from_dict(located(c)) for c in d.pop("audio", [])]
         known = {k: v for k, v in d.items() if k in Project.__dataclass_fields__}
-        return Project(clips=clips, **known)
+        return Project(clips=clips, audio=audio, **known)
 
     @staticmethod
     def loads(s: str) -> "Project":

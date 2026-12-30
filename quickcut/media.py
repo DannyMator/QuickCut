@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
 from . import paths
-from .model import FPS, IMAGE_EXTS, is_image
+from .model import AUDIO_EXTS, FPS, IMAGE_EXTS, is_image
 
 PROXY_MAX = 960  # longest side of preview frames
 STILL_MAX = 1920  # the same for images, which are a single frame
@@ -25,15 +25,19 @@ UNPREMULTIPLY = "unpremultiply=inplace=1"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".gif")
-MEDIA_EXTS = VIDEO_EXTS + IMAGE_EXTS
+MEDIA_EXTS = VIDEO_EXTS + IMAGE_EXTS + AUDIO_EXTS
 
 
 def _pattern(exts) -> str:
     return " ".join(f"*{e}" for e in exts)
 
 
-MEDIA_FILTER = (f"Videos, GIFs and images ({_pattern(MEDIA_EXTS)});;"
-                f"Videos and GIFs ({_pattern(VIDEO_EXTS)});;Images ({_pattern(IMAGE_EXTS)})")
+MEDIA_FILTER = (f"Videos, GIFs, images and audio ({_pattern(MEDIA_EXTS)});;"
+                f"Videos and GIFs ({_pattern(VIDEO_EXTS)});;Images ({_pattern(IMAGE_EXTS)});;"
+                f"Audio ({_pattern(AUDIO_EXTS)})")
+# a video can be picked too, for its sound
+AUDIO_FILTER = (f"Audio, or the sound of a video ({_pattern(AUDIO_EXTS + VIDEO_EXTS)});;"
+                f"Audio ({_pattern(AUDIO_EXTS)})")
 
 _EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -96,6 +100,22 @@ def probe(path: str) -> dict:
     dur = float(dur) if dur not in ("N/A", None) else 0.0
     w, h = _upright(int(st["width"]), int(st["height"]), st.get("side_data_list", []))
     return {"w": w, "h": h, "frames": max(1, round(dur * FPS))}
+
+
+def probe_audio(path: str) -> int | None:
+    """Length in project frames of the file's first audio stream, or None without one."""
+    out = subprocess.run(
+        [ffprobe_path(), "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=duration:format=duration", "-of", "json", path],
+        capture_output=True, text=True, creationflags=NO_WINDOW, check=True,
+    ).stdout
+    d = json.loads(out)
+    if not d.get("streams"):
+        return None
+    for dur in (d["streams"][0].get("duration"), d.get("format", {}).get("duration")):
+        if dur not in (None, "N/A"):
+            return max(1, round(float(dur) * FPS))
+    return 1
 
 
 def _upright(w: int, h: int, side_data: list[dict]) -> tuple[int, int]:

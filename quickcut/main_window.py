@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import os
+import subprocess
 import uuid
 
 from PySide6 import __version__ as PYSIDE_VERSION
@@ -12,18 +13,23 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox,
-    QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QToolButton,
+    QProgressDialog, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QToolButton,
     QVBoxLayout, QWidget,
 )
 
-from . import __version__, applog, paths, selfupdate, updates
+from . import __version__, applog, audio, paths, selfupdate, updates
 from . import export as exporter
 from .applog import log
 from .canvas import CanvasView
-from .media import MEDIA_EXTS, MEDIA_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe
-from .model import (
-    AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, STILL_MODES, Clip, Project, fmt_time, is_image,
+from .media import (
+    AUDIO_FILTER, MEDIA_EXTS, MEDIA_FILTER, ProxyManager, ffmpeg_path, ffmpeg_version, probe,
+    probe_audio,
 )
+from .model import (
+    AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, STILL_MODES, TRANSITIONS, AudioClip,
+    Clip, Project, fmt_time, is_audio, is_image,
+)
+from .sound_panel import SoundPanel
 from .timeline import Timeline
 from .widgets import ShortcutsDialog, TimeSpin, UpdateBar
 
@@ -72,7 +78,11 @@ class MainWindow(QMainWindow):
         self.play_timer.setInterval(12)
         self.play_timer.timeout.connect(self.on_tick)
         self.clock = QElapsedTimer()
-        self.play_from = 0
+        self.play_from = 0.0
+
+        self.waves = audio.WaveManager()
+        self.player = audio.MixPlayer(self.play_pos, self)
+        self.player.failed.connect(self.on_sound_failed)
 
         self.commit_timer = QTimer(self)
         self.commit_timer.setSingleShot(True)
@@ -229,6 +239,25 @@ class MainWindow(QMainWindow):
             cmb.currentIndexChanged.connect(self.on_timing_spin)
             f.addRow(label, cmb)
         self.show_clip_kind(still=False)
+        f.addRow(QLabel("Transitions"))
+        self.cmb_tin, self.cmb_tout = QComboBox(), QComboBox()
+        self.s_tin, self.s_tout = TimeSpin(), TimeSpin()
+        for cmb, length, label in ((self.cmb_tin, self.s_tin, "   In"),
+                                   (self.cmb_tout, self.s_tout, "   Out")):
+            for value, text in TRANSITIONS.items():
+                cmb.addItem(text, value)
+            cmb.setToolTip(
+                "How the clip appears or disappears:\nDip to black: from or to black.\n"
+                "Blend: from or to whatever is below it. Overlap two clips to blend one into "
+                "the other.\nBlur blend: the same, going out of focus.")
+            length.setMinimum(1)
+            length.setToolTip("How long the transition takes")
+            cmb.currentIndexChanged.connect(self.on_transition)
+            length.valueChanged.connect(self.on_transition)
+            row = QHBoxLayout()
+            row.addWidget(cmb, 1)
+            row.addWidget(length)
+            f.addRow(label, row)
         trow = QHBoxLayout()
         for text, tip, fn in (("Start at playhead", "Move clip start to the playhead",
                                lambda: self.timing_preset("start")),
@@ -241,6 +270,13 @@ class MainWindow(QMainWindow):
             trow.addWidget(b)
         f.addRow(trow)
         pv.addWidget(self.clip_box)
+        self.sound_box = SoundPanel()
+        self.sound_box.edited.connect(self.on_sound_edited)
+        self.sound_box.timing.connect(self.timing_preset)
+        self.sound_box.split.connect(self.split_audio)
+        self.sound_box.normalize.connect(self.normalize_sound)
+        self.sound_box.detach.connect(self.detach_sound)
+        pv.addWidget(self.sound_box)
         pv.addStretch(1)
 
         scroll = QScrollArea()
@@ -272,6 +308,19 @@ class MainWindow(QMainWindow):
         self.lbl_status = QLabel()
         self.lbl_status.setStyleSheet("color:#aaa")
         tr.addWidget(self.lbl_status)
+        self.btn_mute = QToolButton()
+        self.btn_mute.setCheckable(True)
+        self.btn_mute.setToolTip("Mute the preview (M). Doesn't change the export.")
+        self.level = QSlider(Qt.Horizontal)
+        self.level.setRange(0, 100)
+        self.level.setFixedWidth(90)
+        self.level.setToolTip("Preview loudness. Doesn't change the export.")
+        self.level.setValue(int(self.settings.value("preview_level", 100)))
+        self.level.valueChanged.connect(self.on_level)
+        self.btn_mute.toggled.connect(self.on_level)
+        self.on_level()
+        tr.addWidget(self.btn_mute)
+        tr.addWidget(self.level)
         self.btn_export = QPushButton("Export")
         self.btn_export.setToolTip("Export MP4 (Ctrl+E)")
         self.btn_export.setFixedWidth(90)
@@ -281,7 +330,9 @@ class MainWindow(QMainWindow):
         bv.addLayout(tr)
         self.timeline = Timeline()
         self.timeline.setFocusPolicy(Qt.ClickFocus)
-        self.timeline.seek.connect(self.set_time)
+        self.timeline.waves = self.waves
+        self.waves.ready.connect(lambda _path: self.timeline.update())
+        self.timeline.seek.connect(self.seek)
         self.timeline.selected.connect(self.select_clip)
         self.timeline.edited.connect(self.on_timeline_edited)
         self.timeline.toggled.connect(self.toggle_clip)
@@ -340,7 +391,9 @@ class MainWindow(QMainWindow):
         a_redo = act("Redo", "Ctrl+Y", self.redo)
         act("Redo", "Ctrl+Shift+Z", self.redo)
         a_add = act("Add Clips…", "Ctrl+I", self.add_clips)
+        a_add_audio = act("Add Audio…", "Ctrl+Shift+I", self.add_audio)
         a_dup = act("Duplicate", "Ctrl+D", self.duplicate_clip)
+        a_split = act("Split Audio at Playhead", "S", self.split_audio)
         a_fit = act("Fit View", "F", self.fit_view)
         a_export = act("Export MP4…", "Ctrl+E", self.export)
 
@@ -359,7 +412,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         m.addActions([a_undo, a_redo])
         m.addSeparator()
-        m.addActions([a_add, a_dup])
+        m.addActions([a_add, a_add_audio, a_dup, a_split])
         m.addAction("Remove Clip", self.remove_clip)
         m = mb.addMenu("&View")
         m.addAction(a_fit)
@@ -384,7 +437,7 @@ class MainWindow(QMainWindow):
                         ("Right", lambda: self.step(1)), ("Shift+Left", lambda: self.step(-10)),
                         ("Shift+Right", lambda: self.step(10)), ("Home", self.go_start),
                         ("Delete", self.remove_clip), ("I", self.set_in_here),
-                        ("O", self.set_out_here)):
+                        ("O", self.set_out_here), ("M", self.btn_mute.toggle)):
             QShortcut(QKeySequence(key), self, fn)
 
     # =====================================================================
@@ -392,6 +445,7 @@ class MainWindow(QMainWindow):
     # =====================================================================
     def set_project(self, project: Project, path: str | None):
         self.stop()
+        self.find_sound(project)
         self.project = project
         self.project_path = path
         self.canvas.set_project(project)
@@ -402,11 +456,26 @@ class MainWindow(QMainWindow):
         self.saved_state = self.history[0]
         self.t = project.comp_in
         self.refresh_all()
-        for c in project.clips:
-            self.proxies.request(c.path)
+        self.request_previews()
         self.update_status()
         self.timeline.fit()
         QTimer.singleShot(0, self.canvas.fit)
+
+    def request_previews(self):
+        for c in self.project.clips:
+            self.proxies.request(c.path)
+        for c in self.project.audio:
+            self.waves.request(c.path)
+
+    @staticmethod
+    def find_sound(project: Project):
+        """Projects saved before audio support don't say which clips have sound."""
+        for c in project.clips:
+            if c.has_audio is None and not c.is_still and os.path.exists(c.path):
+                try:
+                    c.has_audio = probe_audio(c.path) is not None
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Can't look for sound in %s: %s", c.path, e)
 
     def fit_view(self):
         """Fit whichever view the mouse is over; the canvas unless it's the timeline."""
@@ -422,20 +491,26 @@ class MainWindow(QMainWindow):
         self.select_clip(sel if self.project.find(sel) else None)
         self.load_comp_props()
         self.set_time(self.t)
+        self.player.update(self.project)
         self.update_title()
 
     def selected_id(self) -> str | None:
         if not self.canvas.project:
             return None
-        # the canvas can't select a deactivated clip, so the timeline remembers it
+        # the canvas can't select audio or a deactivated clip, so the timeline remembers it
         return self.canvas.selected_id() or self._hidden_selection()
 
     def _hidden_selection(self) -> str | None:
         c = self.project.find(self.timeline.selected_id)
-        return c.id if c and not c.visible else None
+        return c.id if c and (isinstance(c, AudioClip) or not c.visible) else None
 
-    def selected(self) -> Clip | None:
+    def selected(self) -> Clip | AudioClip | None:
         return self.project.find(self.selected_id())
+
+    def selected_clip(self) -> Clip | None:
+        """The selection, if it's something on the canvas."""
+        c = self.selected()
+        return c if isinstance(c, Clip) else None
 
     def commit_later(self):
         self.commit_timer.start()
@@ -486,6 +561,7 @@ class MainWindow(QMainWindow):
         self.load_clip_props()
         self.load_comp_props()
         self.update_time_label()
+        self.player.update(self.project)
         if finished:
             self.commit()
         else:
@@ -534,6 +610,11 @@ class MainWindow(QMainWindow):
         self.clip_list.clear()
         for c in self.project.clips_by_added():
             it = QListWidgetItem(c.name)
+            it.setData(Qt.UserRole, c.id)
+            it.setToolTip(c.path)
+            self.clip_list.addItem(it)
+        for c in self.project.audio:
+            it = QListWidgetItem(f"♪ {c.name}")
             it.setData(Qt.UserRole, c.id)
             it.setToolTip(c.path)
             self.clip_list.addItem(it)
@@ -590,13 +671,23 @@ class MainWindow(QMainWindow):
         self.settings.setValue("clip_dir", os.path.dirname(files[0]))
         self.import_files(files)
 
-    def import_files(self, files: list[str], start: int = 0, skipped: list[str] = ()):
-        """Add files as clips that all start at `start`, each on its own layer.
+    def add_audio(self):
+        """Add audio files, or just the sound of videos, as audio tracks."""
+        start_dir = paths.last_dir(self.settings, "audio_dir", "audio")
+        files, _ = QFileDialog.getOpenFileNames(self, "Add audio", start_dir, AUDIO_FILTER)
+        if not files:
+            return
+        self.settings.setValue("audio_dir", os.path.dirname(files[0]))
+        self.import_files(files, sound_only=True)
+
+    def import_files(self, files: list[str], start: int = 0, skipped: list[str] = (),
+                     sound_only: bool = False):
+        """Add files as clips that all start at `start`, each on its own layer or audio track.
         `skipped` holds lines about files the caller already left out."""
         problems = list(skipped)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            self._add_files(files, start, problems)
+            self._add_files(files, start, problems, sound_only)
         finally:
             QApplication.restoreOverrideCursor()
         if problems:
@@ -604,12 +695,23 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Some files weren't added", "\n\n".join(
                 problems[:12] + ([f"…and {more} more"] if more > 0 else [])))
 
-    def _add_files(self, files: list[str], start: int, problems: list[str]):
+    def _add_files(self, files: list[str], start: int, problems: list[str], sound_only: bool):
         W, H = self.project.width, self.project.height
         was_empty = not self.project.clips
         last = None
         for path in files:
             try:
+                sound = None if is_image(path) else probe_audio(path)
+                if sound_only or is_audio(path):
+                    if sound is None:
+                        problems.append(f"{path}\nThere's no sound in this file.")
+                        continue
+                    a = AudioClip(path=os.path.abspath(path), src_frames=sound, trim_out=sound,
+                                  start=start)
+                    self.project.audio.append(a)
+                    self.waves.request(a.path)
+                    last = a.id
+                    continue
                 m = probe(path)
             except Exception as e:  # noqa: BLE001
                 log.warning("Can't read clip %s: %s", path, e)
@@ -621,7 +723,7 @@ class MainWindow(QMainWindow):
             w, h = round(m["w"] * k), round(m["h"] * k)
             c = Clip(path=os.path.abspath(path), src_w=m["w"], src_h=m["h"],
                      src_frames=m["frames"], x=round((W - w) / 2), y=round((H - h) / 2),
-                     w=w, h=h, trim_out=length, start=start,
+                     w=w, h=h, trim_out=length, start=start, has_audio=sound is not None,
                      after="loop" if path.lower().endswith(".gif") else "hidden")
             self.project.add_clip(c)
             self.proxies.request(c.path)
@@ -699,13 +801,13 @@ class MainWindow(QMainWindow):
                 inside = [p for p in inside if os.path.isfile(p)]
                 files += inside
                 if not inside:
-                    skipped.append(f"{path}\nNo videos or images directly in this folder.")
+                    skipped.append(f"{path}\nNo videos, images or audio directly in this folder.")
             elif path.lower().endswith(MEDIA_EXTS):
                 files.append(path)
             elif self._is_project(path):
                 skipped.append(f"{path}\nTo open a project, drop it on its own.")
             else:
-                skipped.append(f"{path}\nNot a supported video or image.")
+                skipped.append(f"{path}\nNot a supported video, image or audio file.")
         self.import_files(files, start, skipped)
 
     def remove_clip(self):
@@ -723,11 +825,78 @@ class MainWindow(QMainWindow):
             return
         d = copy.deepcopy(c)
         d.id = uuid.uuid4().hex[:8]
-        d.x += 20
-        d.y += 20
-        self.project.add_clip(d, self.project.clips.index(c) + 1)
+        if isinstance(c, AudioClip):
+            self.project.audio.insert(self.project.audio.index(c) + 1, d)
+        else:
+            d.x += 20
+            d.y += 20
+            self.project.add_clip(d, self.project.clips.index(c) + 1)
         self.refresh_all(d.id)
         self.edited(True)
+
+    # =====================================================================
+    # Sound
+    # =====================================================================
+    def on_sound_edited(self):
+        self.edited(False)
+        self.commit_later()
+
+    def split_audio(self):
+        """Cut the selected audio track in two at the playhead."""
+        c = self.selected()
+        if not isinstance(c, AudioClip) or not c.start < self.t < c.end():
+            return
+        d = copy.deepcopy(c)
+        d.id = uuid.uuid4().hex[:8]
+        cut = c.trim_in + self.t - c.start
+        c.trim_out, c.fade_out, c.loop = cut, 0, False
+        d.trim_in, d.fade_in, d.start = cut, 0, self.t
+        self.project.audio.insert(self.project.audio.index(c) + 1, d)
+        self.refresh_all(d.id)
+        self.edited(True)
+
+    def normalize_sound(self):
+        c = self.selected()
+        if not c:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            peak = audio.peak_db(c.path, c.trim_in, c.trim_out)
+        except (OSError, subprocess.CalledProcessError) as e:
+            log.warning("Measuring %s failed: %s", c.path, getattr(e, "stderr", None) or e)
+            peak = None
+        finally:
+            QApplication.restoreOverrideCursor()
+        if peak is None:
+            QMessageBox.information(self, "Normalize", "There's nothing to hear in this part "
+                                    "of the file.")
+            return
+        c.volume = audio.normalize_gain(peak)
+        self.edited(True)
+
+    def detach_sound(self):
+        """Move the selected video's sound to an audio track, where it can be edited apart."""
+        c = self.selected_clip()
+        if not c or not c.has_audio:
+            return
+        a = AudioClip(path=c.path, src_frames=c.src_frames, trim_in=c.trim_in,
+                      trim_out=c.trim_out, start=c.start, loop=c.loops, volume=c.volume,
+                      fade_in=c.fade_in, fade_out=c.fade_out)
+        c.muted = True
+        self.project.audio.append(a)
+        self.waves.request(a.path)
+        self.refresh_all(a.id)
+        self.edited(True)
+
+    def on_level(self, _=None):
+        """Preview loudness and mute."""
+        off = self.btn_mute.isChecked()
+        self.btn_mute.setText("🔇" if off else "🔊")
+        self.player.set_level(0 if off else self.level.value() / 100)
+        self.settings.setValue("preview_level", self.level.value())
+
+    def on_sound_failed(self, _msg: str):
+        self.lbl_status.setText("The sound preview couldn't be built (see the log)")
 
     # =====================================================================
     # Properties panel
@@ -768,7 +937,10 @@ class MainWindow(QMainWindow):
             cmb.blockSignals(False)
 
     def load_clip_props(self):
-        c = self.selected()
+        item = self.selected()
+        self.sound_box.load(item)
+        self.clip_box.setVisible(not isinstance(item, AudioClip))
+        c = self.selected_clip()
         self.clip_box.setEnabled(c is not None)
         if not c:
             self.lbl_name.setText("<i>No clip selected</i>")
@@ -785,13 +957,18 @@ class MainWindow(QMainWindow):
             self._set(w, v)
         self.lbl_scale.setText(f"{c.w / c.crop_w * 100:.1f}%")
         self.lbl_len.setText(f"{c.length / FPS:.2f}s ({c.length} frames)")
-        for cmb, v in ((self.cmb_before, c.before), (self.cmb_after, c.after)):
+        self._set(self.s_tin, c.trans_in_len)
+        self._set(self.s_tout, c.trans_out_len)
+        self.s_tin.setEnabled(c.trans_in != "none")
+        self.s_tout.setEnabled(c.trans_out != "none")
+        for cmb, v in ((self.cmb_before, c.before), (self.cmb_after, c.after),
+                       (self.cmb_tin, c.trans_in), (self.cmb_tout, c.trans_out)):
             cmb.blockSignals(True)
             cmb.setCurrentIndex(max(0, cmb.findData(v)))
             cmb.blockSignals(False)
 
     def on_transform_spin(self):
-        c = self.selected()
+        c = self.selected_clip()
         if not c:
             return
         nw, nh = self.sw.value(), self.sh.value()
@@ -820,7 +997,7 @@ class MainWindow(QMainWindow):
         c.w, c.h = round(c.crop_w * kx), round(c.crop_h * ky)
 
     def on_crop_spin(self):
-        c = self.selected()
+        c = self.selected_clip()
         if not c:
             return
         self.set_crop(c, self.cl.value(), self.ct.value(), self.cr.value(), self.cb.value())
@@ -829,14 +1006,14 @@ class MainWindow(QMainWindow):
         self.commit_later()
 
     def reset_crop(self):
-        c = self.selected()
+        c = self.selected_clip()
         if c:
             self.set_crop(c, 0, 0, 0, 0)
             self.canvas.items_by_id[c.id].sync()
             self.edited(True)
 
     def size_preset(self, kind: str):
-        c = self.selected()
+        c = self.selected_clip()
         if not c:
             return
         W, H = self.project.width, self.project.height
@@ -850,13 +1027,22 @@ class MainWindow(QMainWindow):
         self.edited(True)
 
     def on_timing_spin(self):
-        c = self.selected()
+        c = self.selected_clip()
         if not c:
             return
         c.start = self.s_start.value()
         c.set_trim(0 if c.is_still else self.s_in.value(), self.s_out.value())
         c.before = self.cmb_before.currentData() or "hidden"
         c.after = self.cmb_after.currentData() or "hidden"
+        self.edited(False)
+        self.commit_later()
+
+    def on_transition(self):
+        c = self.selected_clip()
+        if not c:
+            return
+        c.trans_in, c.trans_in_len = self.cmb_tin.currentData(), self.s_tin.value()
+        c.trans_out, c.trans_out_len = self.cmb_tout.currentData(), self.s_tout.value()
         self.edited(False)
         self.commit_later()
 
@@ -928,6 +1114,22 @@ class MainWindow(QMainWindow):
     # =====================================================================
     # Playback
     # =====================================================================
+    def play_pos(self) -> float:
+        """The playhead while playing, in frames; it wraps from comp out to comp in."""
+        p = self.project
+        pos = self.play_from + self.clock.elapsed() * FPS / 1000
+        if pos >= p.comp_out:
+            pos = p.comp_in + (pos - p.comp_out) % max(1, p.comp_out - p.comp_in)
+        return pos
+
+    def seek(self, t: int):
+        """Move the playhead; playback carries on from there."""
+        self.set_time(t)
+        if self.play_timer.isActive():
+            self.play_from = self.t
+            self.clock.restart()
+            self.player.resync()
+
     def set_time(self, t: int, follow: bool = False):
         """follow: scroll a zoomed-in timeline when the playhead would leave the view."""
         self.t = max(0, int(t))
@@ -953,20 +1155,17 @@ class MainWindow(QMainWindow):
             self.t = p.comp_in
         self.play_from = self.t
         self.clock.start()
+        self.player.play()
         self.play_timer.start()
         self.btn_play.setText("❚❚  Pause")
 
     def stop(self):
         self.play_timer.stop()
+        self.player.stop()
         self.btn_play.setText("▶  Play")
 
     def on_tick(self):
-        p = self.project
-        f = self.play_from + int(self.clock.elapsed() * FPS / 1000)
-        if f >= p.comp_out:
-            self.play_from = p.comp_in
-            self.clock.restart()
-            f = p.comp_in
+        f = int(self.play_pos())
         if f != self.t:
             self.set_time(f, follow=True)
 
@@ -983,7 +1182,7 @@ class MainWindow(QMainWindow):
     # Files
     # =====================================================================
     def maybe_save(self) -> bool:
-        if not self.is_dirty() or not self.project.clips:
+        if not self.is_dirty() or not self.project.tracks():
             return True
         r = QMessageBox.question(self, "Unsaved changes", "Save changes to this project?",
                                  QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
@@ -1012,7 +1211,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Open failed", f"{path}\n\n{e}")
             self.remove_recent(path)
             return False
-        missing = [c.path for c in p.clips if not os.path.exists(c.path)]
+        missing = [c.path for c in p.tracks() if not os.path.exists(c.path)]
         if missing:
             log.warning("Missing clips in %s: %s", path, missing)
             QMessageBox.warning(self, "Missing clips", "These files weren't found:\n\n"
@@ -1091,7 +1290,8 @@ class MainWindow(QMainWindow):
 
     def prune_preview_cache(self):
         try:
-            freed = paths.prune_cache(self.cache_limit_bytes(), self.proxies.folders_in_use())
+            freed = paths.prune_cache(self.cache_limit_bytes(), self.proxies.folders_in_use()
+                                      | self.waves.folders_in_use())
             if freed:
                 log.info("Pruned %s of old previews", paths.fmt_bytes(freed))
         except OSError:
@@ -1108,9 +1308,9 @@ class MainWindow(QMainWindow):
         self.stop()
         freed = paths.clear_cache()
         self.proxies.forget()
+        self.waves.forget()
         log.info("Cleared preview cache (%s)", paths.fmt_bytes(freed))
-        for c in self.project.clips:
-            self.proxies.request(c.path)
+        self.request_previews()
         self.update_status()
         self.edited(False)
 
@@ -1138,7 +1338,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"About {paths.APP_NAME}")
         box.setIconPixmap(app_icon().pixmap(64, 64))
         box.setText(f"<h3>{paths.APP_NAME} {__version__}</h3>"
-                    "Compose video, GIF and image clips on one canvas and export an MP4.")
+                    "Compose video, GIF, image and audio clips and export an MP4.")
         box.setInformativeText(
             f"<p><b>ffmpeg</b> {ffmpeg_version()}<br><span style='color:#999'>{ffmpeg_path()}</span></p>"
             f"<p><b>PySide6 / Qt</b> {PYSIDE_VERSION}</p>"
@@ -1284,6 +1484,8 @@ class MainWindow(QMainWindow):
         self.stop()
         self.downloader.cancel()
         self.proxies.stop()
+        self.waves.stop()
+        self.player.close()
         if self.install_on_close:
             self.install_on_close = False
             self.install_update()

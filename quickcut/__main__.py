@@ -63,31 +63,44 @@ def self_test(report: str) -> int:
         with tempfile.TemporaryDirectory() as d:
             clip, out = os.path.join(d, "t.gif"), os.path.join(d, "o.mp4")
             image = os.path.join(d, "t.png")
+            tone = os.path.join(d, "t.wav")
             subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
                             "testsrc2=size=64x48:rate=30", "-frames:v", "15", clip],
                            check=True, creationflags=NO_WINDOW)
             subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
                             "color=red@0.5:size=32x32,format=rgba", "-frames:v", "1", image],
                            check=True, creationflags=NO_WINDOW)
+            subprocess.run([ffmpeg_path(), "-v", "error", "-f", "lavfi", "-i",
+                            "sine=duration=1", tone], check=True, creationflags=NO_WINDOW)
             from .export import build_command
-            from .model import Clip, Project
+            from .media import probe_audio
+            from .model import AudioClip, Clip, Project
             m, mi = probe(clip), probe(image)
             p = Project(width=64, height=48, comp_auto=False, comp_out=20, clips=[
                 Clip(path=clip, src_w=m["w"], src_h=m["h"], src_frames=m["frames"],
                      w=64, h=48, trim_out=m["frames"], after="loop"),
                 Clip(path=image, src_w=mi["w"], src_h=mi["h"], src_frames=1,
-                     w=32, h=32, trim_out=20)])
+                     w=32, h=32, trim_out=20)],
+                audio=[AudioClip(path=tone, src_frames=30, trim_out=30, fade_out=5)])
             args, script, _ = build_command(p, out)
             subprocess.run(args, check=True, capture_output=True, creationflags=NO_WINDOW)
             os.remove(script)
             lines.append(f"export_bytes {os.path.getsize(out)}")
             ok &= os.path.getsize(out) > 0
+            lines.append(f"export_sound_frames {probe_audio(out)}")
+            ok &= probe_audio(out) is not None
         from PySide6.QtWidgets import QApplication as _QA  # Qt plugins load
         app = _QA.instance() or _QA(["quickcut", "-platform", "offscreen"])
         from .main_window import app_icon
         lines.append(f"icon {not app_icon().isNull()}")
         ok &= not app_icon().isNull()
-        del app
+        # Sound preview: Qt Multimedia is bundled and loads (a build server has no output)
+        from PySide6.QtMultimedia import QMediaDevices
+
+        from . import audio
+        sink = audio.open_sink()
+        lines.append(f"audio_outputs {len(QMediaDevices.audioOutputs())} usable {sink is not None}")
+        del sink, app
         # Update check plumbing: HTTPS support is bundled and a manifest parses.
         import ssl
 

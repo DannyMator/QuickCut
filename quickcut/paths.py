@@ -74,6 +74,7 @@ def migrate_old_settings(s: QSettings, old: QSettings | None = None) -> bool:
 def default_dir(kind: str) -> str:
     """Starting folder for file dialogs before the user has picked one."""
     loc = {"clips": QStandardPaths.MoviesLocation,
+           "audio": QStandardPaths.MusicLocation,
            "export": QStandardPaths.MoviesLocation,
            "projects": QStandardPaths.DocumentsLocation}[kind]
     return QStandardPaths.writableLocation(loc) or os.path.expanduser("~")

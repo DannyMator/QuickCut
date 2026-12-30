@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-30
+
 ### Changed
 - When there's no usable audio output, the mute button says so instead of the preview just being silent. Connect one and press Play again.
 

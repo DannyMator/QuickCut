@@ -1,9 +1,10 @@
 """Main window and canvas interactions, driven headlessly (Qt offscreen)."""
+import os
 import time
 
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QFontDatabase, QKeyEvent
 from PySide6.QtWidgets import QApplication, QFileDialog, QGraphicsSceneMouseEvent, QMessageBox
 
 pytestmark = [pytest.mark.gui, pytest.mark.ffmpeg]
@@ -11,7 +12,13 @@ pytestmark = [pytest.mark.gui, pytest.mark.ffmpeg]
 
 @pytest.fixture(scope="session")
 def qapp():
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    # Qt's offscreen mode knows no fonts and would draw every letter as an empty box. Load them
+    # before anything draws a text: what was drawn without them stays cached.
+    fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    app.has_arial = -1 not in [QFontDatabase.addApplicationFont(os.path.join(fonts, f))
+                               for f in ("arial.ttf", "arialbd.ttf")]
+    return app
 
 
 @pytest.fixture

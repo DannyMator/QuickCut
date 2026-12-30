@@ -1,12 +1,11 @@
 """Text clips: drawing, editing, saving and export."""
 import json
-import os
 import time
 
 import pytest
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt
 from PySide6.QtGui import (
-    QColor, QFontDatabase, QGuiApplication, QImage, QInputMethodEvent, QKeyEvent, QPainter,
+    QColor, QGuiApplication, QImage, QInputMethodEvent, QKeyEvent, QPainter,
     QTransform,
 )
 from PySide6.QtTest import QTest
@@ -22,11 +21,7 @@ pytestmark = [pytest.mark.gui, pytest.mark.ffmpeg]
 
 @pytest.fixture(autouse=True)
 def arial(qapp):  # noqa: F811
-    """Qt's offscreen mode knows no fonts and would draw every letter as an empty box."""
-    fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-    ids = [QFontDatabase.addApplicationFont(os.path.join(fonts, f))
-           for f in ("arial.ttf", "arialbd.ttf")]
-    if -1 in ids:
+    if not qapp.has_arial:
         pytest.skip("Arial not found")
 
 

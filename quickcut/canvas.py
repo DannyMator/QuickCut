@@ -27,7 +27,9 @@ class ClipItem(QGraphicsItem):
         self.image = None          # QImage of current proxy frame
         self.active = False        # clip shows at the playhead (playing or held)
         self.dim = False           # held frame shown dimmed
-        self._dim_cache = None     # (image cache key, dimmed QImage)
+        self.transition = ("none", 1.0)   # kind, how far it has appeared
+        self._dim_cache = None     # (image cache key and darkness, darkened QImage)
+        self._blur_cache = None    # (image cache key and strength, blurred QImage)
         self.drag = None
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setAcceptHoverEvents(True)
@@ -85,18 +87,41 @@ class ClipItem(QGraphicsItem):
         return None
 
     # ---- painting -------------------------------------------------------
-    def _dimmed(self) -> QImage:
+    def _dimmed(self, dark: float = DIM_FACTOR) -> QImage:
         """The current frame, darkened where it isn't transparent."""
-        if self._dim_cache is None or self._dim_cache[0] != self.image.cacheKey():
+        key = self.image.cacheKey(), dark
+        if self._dim_cache is None or self._dim_cache[0] != key:
             img = self.image.copy()
             if img.hasAlphaChannel():
                 img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
             p = QPainter(img)
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
-            p.fillRect(img.rect(), QColor(0, 0, 0, round(255 * DIM_FACTOR)))
+            p.fillRect(img.rect(), QColor(0, 0, 0, round(255 * dark)))
             p.end()
-            self._dim_cache = self.image.cacheKey(), img
+            self._dim_cache = key, img
         return self._dim_cache[1]
+
+    def _blurred(self, img: QImage, amount: float) -> QImage:
+        """img with about the export's blur: scaled down, then smoothly back up."""
+        k = 2 * self.clip.blur * amount * img.width() * self.clip.crop_w \
+            / self.clip.src_w / max(1, self.clip.w)
+        if k <= 1:
+            return img
+        key = img.cacheKey(), k
+        if self._blur_cache is None or self._blur_cache[0] != key:
+            how = Qt.IgnoreAspectRatio, Qt.SmoothTransformation
+            small = img.scaled(max(1, round(img.width() / k)), max(1, round(img.height() / k)), *how)
+            self._blur_cache = key, small.scaled(img.size(), *how)
+        return self._blur_cache[1]
+
+    def _shown(self) -> tuple[QImage, float]:
+        """The current frame as it plays (dimmed, in transition) and its opacity."""
+        kind, amount = self.transition
+        light = (1 - DIM_FACTOR if self.dim else 1) * (amount if kind == "dip" else 1)
+        img = self._dimmed(1 - light) if light < 1 else self.image
+        if kind == "blur":
+            img = self._blurred(img, 1 - amount)
+        return img, amount if kind in ("blend", "blur") else 1.0
 
     def paint(self, painter: QPainter, option, widget=None):
         r = self.rect()
@@ -113,8 +138,9 @@ class ClipItem(QGraphicsItem):
             if sel and self._masking():  # ghost of what's outside the mask
                 painter.setOpacity(0.25)
                 painter.drawImage(self._full_rect(), self.image)
-            painter.setOpacity(1.0 if self.active else 0.35)
-            painter.drawImage(r, self._dimmed() if self.active and self.dim else self.image, src)
+            img, opacity = self._shown() if self.active else (self.image, 0.35)
+            painter.setOpacity(opacity)
+            painter.drawImage(r, img, src)
             painter.setOpacity(1.0)
         else:
             painter.fillRect(r, QColor(60, 60, 70))
@@ -427,6 +453,7 @@ class CanvasView(QGraphicsView):
             disp = c.display_at(t)
             item.active = disp is not None
             item.dim = bool(disp) and disp[1] == "hold_dim"
+            item.transition = c.transition_at(t, self.project.comp_in, self.project.comp_out)
             item.setVisible(c.visible)
             item.image = self.proxies.frame(c.path, disp[0] if disp else c.trim_in)
             item.update()

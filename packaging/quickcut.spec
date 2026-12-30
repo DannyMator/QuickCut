@@ -40,16 +40,20 @@ a = Analysis(
     pathex=[ROOT],
     datas=[(os.path.join(ROOT, "quickcut", "resources"), "quickcut/resources")],
     excludes=["tkinter", "unittest", "pytest", "_pytest", "pydoc", "doctest",
-              "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick",
-              "PySide6.QtWebEngineCore", "PySide6.QtMultimedia", "PySide6.QtPdf"],
+              "PySide6.QtQml", "PySide6.QtQuick",
+              "PySide6.QtWebEngineCore", "PySide6.QtPdf"],
     noarchive=False,
 )
 # Qt pieces QuickCut never loads (Widgets app, raster painting, English UI).
 DROP = {
     "opengl32sw.dll",                                   # software OpenGL fallback, 20 MB
     "qt6quick.dll", "qt6qml.dll", "qt6qmlmodels.dll", "qt6qmlmeta.dll",
-    "qt6qmlworkerscript.dll", "qt6pdf.dll", "qt6virtualkeyboard.dll", "qt6network.dll",
+    "qt6qmlworkerscript.dll", "qt6pdf.dll", "qt6virtualkeyboard.dll",
     "qt6opengl.dll", "qt6svg.dll",
+    # Qt Multimedia only plays raw samples here, so not its own copy of ffmpeg. (It does need
+    # qt6network.dll.) The ffmpeg.exe QuickCut uses is added separately, below.
+    "ffmpegmediaplugin.dll", "avcodec-63.dll", "avformat-63.dll", "avutil-61.dll",
+    "swresample-7.dll", "swscale-10.dll",
     "qtvirtualkeyboardplugin.dll", "qtuiotouchplugin.dll", "qsvgicon.dll",
     "qdirect2d.dll", "qminimal.dll",
     "qicns.dll", "qpdf.dll", "qsvg.dll", "qtga.dll", "qtiff.dll", "qwbmp.dll", "qwebp.dll",

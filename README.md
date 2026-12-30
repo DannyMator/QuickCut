@@ -1,6 +1,6 @@
 # QuickCut
 
-QuickCut is a small Windows desktop app for laying out several video, GIF and image clips on one canvas, trimming and looping them on a timeline, and exporting a single MP4. It's built with Python + PySide6 (Qt), and exports with ffmpeg.
+QuickCut is a small Windows desktop app for laying out several video, GIF and image clips on one canvas, trimming and looping them on a timeline, adding audio tracks, and exporting a single MP4. It's built with Python + PySide6 (Qt), and exports with ffmpeg.
 
 See [SCOPE.md](SCOPE.md) for the plan to turn it into an installable app, and [CHANGELOG.md](CHANGELOG.md) for versions.
 
@@ -121,6 +121,9 @@ After changing the updater or the installer script, run the real upgrade test. I
 |---|---|
 | Add clips | **Add Clips…** (Ctrl+I), or drop files from File Explorer on the window. Dropped on the timeline, they start at the mouse; elsewhere at 0. A dropped folder adds the files directly inside it, and a dropped `.qcut` opens. GIFs start set to loop. |
 | Images | PNG, JPEG, WebP, BMP and TIFF, with transparency. They start at 5 s; drag either end of the bar or set **Duration** to any length. **Outside playback** can show the image, or a dimmed version, before and after. |
+| Audio | Add audio files the same way, or **Edit ▸ Add Audio…** (Ctrl+Shift+I) to use only a video's sound. Tracks sit below the clips: drag to move, drag the ends to trim, drag the dots at the top to fade, **S** to split at the playhead. Volume, Normalize and looping are in the Audio panel. |
+| Sound of a video | Select the clip: the Audio panel sets its volume and fades, turns it off, or **Detach**es it to an audio track. |
+| Transitions | **Transitions** in the Clip panel: Dip to black, Blend or Blur blend, going in and out. To blend one clip into another, overlap them. |
 | Move | Drag the clip. Clips snap to canvas edges, the canvas centre and other clips (**Alt** = no snap). |
 | Resize | Drag a **blue corner**. Aspect ratio is locked; **Shift** = free. |
 | Mask / crop | Drag an **orange edge**. |
@@ -130,9 +133,9 @@ After changing the updater or the installer script, run the real upgrade test. I
 | Composition range | Yellow markers on the ruler, or **I** / **O** at the playhead. |
 | Layers | The top track is the top layer. Drag a bar or a clip name up/down to reorder; the checkbox in front of the name turns the track on or off. |
 | Timeline view | Wheel zooms at the mouse, **Shift**+wheel or middle-drag pans, **F** with the mouse over the timeline fits the composition range. Over the clip names, the wheel scrolls the tracks. |
-| Export | **Export** button on the right above the timeline, or Ctrl+E. H.264, CRF 18, 30 fps. |
+| Export | **Export** button on the right above the timeline, or Ctrl+E. H.264, CRF 18, 30 fps, with AAC sound if there is any. |
 
-More keys: Space play/pause · ←/→ step one frame (Shift = 10) · Home go to comp in · Del remove ·
+More keys: Space play/pause · ←/→ step one frame (Shift = 10) · Home go to comp in · M mute preview · Del remove ·
 Ctrl+D duplicate · Ctrl+Z / Ctrl+Y undo/redo · F fit view · wheel zoom · middle-drag pan · Ctrl+S save.
 
 The full list is in the app under **Help ▸ Keyboard & Mouse Shortcuts** (F1).
@@ -144,6 +147,7 @@ quickcut/        app package
   model.py       project/clip data, timing math, JSON
   export.py      project -> ffmpeg filter graph
   media.py       ffmpeg lookup, ffprobe, preview proxies, frame cache
+  audio.py       waveforms, normalize, sound preview (plays the export's own mix)
   paths.py       data folder, settings, preview cache housekeeping
   applog.py      log file and crash dialog
   updates.py     update check (latest.json from quickcut-releases)
@@ -151,6 +155,7 @@ quickcut/        app package
   resources/     app icon
   canvas.py      canvas view and clip handles
   timeline.py    timeline widget
+  sound_panel.py Audio panel
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
 tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_upgrade.py)

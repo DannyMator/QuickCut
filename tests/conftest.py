@@ -52,6 +52,52 @@ def media(tmp_path_factory):
     return {"mp4": str(mp4), "gif": str(gif), "dir": d}
 
 
+class FakeSink:
+    """An audio output that keeps what it's given. `play(n)` pretends n bytes were heard."""
+
+    def __init__(self):
+        self.data, self.queued, self.volume = bytearray(), 0, None
+
+    def bufferSize(self):
+        return 28800
+
+    def bytesFree(self):
+        return self.bufferSize() - self.queued
+
+    def setVolume(self, v):
+        self.volume = v
+
+    def start(self):
+        return self
+
+    def write(self, data):
+        self.data += data
+        self.queued += len(data)
+
+    def play(self, n):
+        self.queued -= n
+
+    def reset(self):
+        self.queued = 0
+
+    def deleteLater(self):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def sinks(monkeypatch):
+    """Tests make no noise and don't need a sound card. Lists the outputs opened."""
+    from quickcut import audio
+    opened = []
+
+    def open_sink():
+        opened.append(FakeSink())
+        return opened[-1]
+
+    monkeypatch.setattr(audio, "open_sink", open_sink)
+    return opened
+
+
 def frame_count(path: str) -> int:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",

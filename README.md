@@ -10,7 +10,7 @@ QuickCut is a small Windows app for combining videos, GIFs, images, text and aud
 - **Time them on a timeline.** Trim, loop, or freeze a clip on its first or last frame.
 - **Add text** with your own fonts, colours, outline and shadow.
 - **Mix sound.** Add music, keep or detach a video's own sound, and set volume and fades.
-- **Add transitions:** dip to black, blend or blur blend.
+- **Add transitions:** blend or blur blend.
 - **Export an MP4** made from your original files, which are never changed.
 
 **Contents:** [Install](#install) · [Your first video](#your-first-video) · [Using QuickCut](#using-quickcut) · [Shortcuts](#shortcuts) · [Troubleshooting](#troubleshooting)
@@ -50,7 +50,7 @@ The window has four areas: the **Clips** list on the left, the **canvas** in the
 
 ### Add files
 
-Drag files onto the window, or use **+ Add** (Ctrl+I).
+Drag files onto the window, or use **Import** (Ctrl+I).
 
 | Type | Formats |
 |---|---|
@@ -61,11 +61,11 @@ Drag files onto the window, or use **+ Add** (Ctrl+I).
 
 - Files dropped on the timeline start at the mouse. Dropped anywhere else, they start at 0.
 - Dropping a folder adds the files directly inside it, but not those in its subfolders.
-- To use only the sound of a video, choose **Edit ▸ Add Audio…** (Ctrl+Shift+I).
+- To use only the sound of a video, choose **File ▸ Import Audio…** (Ctrl+Shift+I).
 
 ### Set up the canvas
 
-Under **Composition**, pick a preset or type a **Width** and **Height**.
+Under **Composition**, pick a preset or type a **Width** and **Height**. **Background** sets the colour that shows where no clip is; it's black unless you change it.
 
 **In** and **Out** set which part of the timeline is played and exported. You can also drag the yellow markers on the ruler, or press **I** or **O** to set them at the playhead. With **Out follows longest clip** on, the end adjusts as you edit. Audio doesn't count towards it while there are clips, so long music won't leave a black ending.
 
@@ -87,11 +87,18 @@ Under **Composition**, pick a preset or type a **Width** and **Height**.
 
 The top track on the timeline is the front layer. Drag a bar or a clip's name up or down to reorder the layers. Clear the checkbox beside a name to leave that track out of the preview and the export.
 
+### Rename clips
+
+Select a clip and press **F2** to give it a name of your own, up to 40 characters. Only the name in QuickCut changes, never the file. A text is named after its words until you rename it. To go back to the original name, clear the name.
+
+Copies are numbered: duplicating or splitting `clip.mp4` adds `clip_002.mp4`, then `clip_003.mp4`.
+
 ### Timing, trimming and looping
 
 - **Change when a clip starts:** drag its bar sideways.
 - **Trim:** drag either end of the bar. The grey part shows what was trimmed away, and you can drag it back at any time.
-- **Use the playhead:** **Start at playhead**, **Cut in** and **Cut out** in the Clip panel move or trim the clip to the current frame.
+- **Use the playhead:** **To playhead**, **Cut in** and **Cut out** in the Clip panel move or trim the clip to the current frame.
+- **Split:** press **S** to cut the selected clip in two at the playhead. The two parts can then be moved, trimmed and styled apart. If the clip loops, only the second part keeps repeating. A transition or fade that doesn't fit in its part is shortened.
 - **Images and text** last 5 seconds when added. Drag either end or set **Duration** to make them any length.
 
 **Outside playback** in the Clip panel sets what a clip shows before it starts and after it ends:
@@ -107,23 +114,22 @@ For images and text, the choices are **Hidden**, **Show image** and **Show image
 
 ### Text
 
-Press **Ctrl+T** or **+ Text** to add text at the playhead, then type in the Text panel. There you can set the font, size, bold, italic, colour, alignment, outline and shadow. You can move, resize, layer and trim text like an image.
+Press **Ctrl+T** or **Add Text** to add text at the playhead, then type. **Double-click** a text on the canvas to change its words: click to move the cursor, drag to select, and press **Esc** or click outside the text when you're done. The Text panel has the same words, plus the font, size, bold, italic, colour, alignment, outline and shadow. You can move, resize, layer and trim text like an image.
 
 - To fade text in or out, set its **Transitions** to **Blend**.
 - Projects store the font's name, not the font itself. To edit a project on another PC, install the font there too.
-- Finish the wording and style before you crop a text. Changes that alter its size remove the crop.
-- Outlines are rounded when you resize a text, so check **Outline** afterwards, especially if you made the text much smaller.
-- To undo adding a text, use **Edit ▸ Undo**. While you're typing, Ctrl+Z only undoes the typing.
+- Resizing a text changes its font size and outline with it, so it stays sharp.
+- A crop keeps covering the same share of the text when you change the words or style. While you type on the canvas, the cropped part shows faintly.
+- Ctrl+Z and Ctrl+Y work while you're typing, and cover the words, the style and the position.
 
 ### Transitions
 
 Under **Transitions** in the Clip panel, choose how the clip appears (**In**) and disappears (**Out**), and how long that takes:
 
-- **Dip to black** fades from or to black.
-- **Blend** fades from or to whatever is below the clip.
+- **Blend** fades from or to whatever is below the clip. With nothing below it, that's the background, so on black it fades from or to black.
 - **Blur blend** does the same while going out of focus.
 
-To blend one clip into another, overlap them on the timeline.
+To change how long a transition takes, you can also drag the thin line where it ends on the timeline. To blend one clip into another, overlap them.
 
 ### Sound
 
@@ -166,13 +172,14 @@ Press **F1** in the app for the full list, including mouse gestures.
 
 | Playback | | Editing | | Project | |
 |---|---|---|---|---|---|
-| Space | Play or pause | Ctrl+I | Add clips | Ctrl+N | New |
-| ← / → | Step 1 frame | Ctrl+Shift+I | Add audio | Ctrl+O | Open |
+| Space | Play or pause | Ctrl+I | Import clips | Ctrl+N | New |
+| ← / → | Step 1 frame | Ctrl+Shift+I | Import audio | Ctrl+O | Open |
 | Shift+← / → | Step 10 frames | Ctrl+T | Add text | Ctrl+S | Save |
 | Home | Go to the In point | Ctrl+D | Duplicate | Ctrl+Shift+S | Save as |
-| I / O | Set In / Out | S | Split audio | Ctrl+E | Export |
+| I / O | Set In / Out | S | Split | Ctrl+E | Export |
 | M | Mute the preview | Delete | Remove | F | Fit in view |
 | | | Ctrl+Z / Ctrl+Y | Undo / redo | F1 | All shortcuts |
+| | | F2 | Rename | | |
 
 ## Troubleshooting
 

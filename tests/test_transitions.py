@@ -1,4 +1,4 @@
-"""Clip transitions: dip to black, blend and blur blend."""
+"""Clip transitions: blend and blur blend."""
 import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 
@@ -15,19 +15,19 @@ def clip(**kw):
 
 
 def test_timing():
-    c = clip(start=10, trans_in="dip", trans_in_len=10, trans_out="blend", trans_out_len=5)
+    c = clip(start=10, trans_in="blur", trans_in_len=10, trans_out="blend", trans_out_len=5)
     at = lambda t: c.transition_at(t, 0, 100)  # noqa: E731
-    assert at(10) == ("dip", 0) and at(15) == ("dip", 0.5) and at(20) == ("none", 1)
+    assert at(10) == ("blur", 0) and at(15) == ("blur", 0.5) and at(20) == ("none", 1)
     assert at(44) == ("none", 1) and at(45) == ("blend", 0.8) and at(49) == ("blend", 0)
     assert at(9) == at(50) == ("none", 1)
     # ends where the composition does, and a hold or loop counts as part of the clip
     assert c.transition_at(29, 0, 30) == ("blend", 0)
     c.before = c.after = "hold"
-    assert at(0) == ("dip", 0) and at(10) == ("none", 1) and at(99) == ("blend", 0)
+    assert at(0) == ("blur", 0) and at(10) == ("none", 1) and at(99) == ("blend", 0)
 
 
 def test_long_transitions_share_the_clip():
-    c = clip(trans_in="dip", trans_in_len=30, trans_out="dip", trans_out_len=30)
+    c = clip(trans_in="blur", trans_in_len=30, trans_out="blur", trans_out_len=30)
     assert c.transitions(0, 100) == (0, 40, 30, 9)
     c.visible = False
     assert c.transitions(0, 100) is None
@@ -53,16 +53,22 @@ def project(*clips, frames=40):
     return Project(width=200, height=100, comp_auto=False, comp_out=frames, clips=list(clips))
 
 
+def test_old_dips_become_blends():
+    old = {**project(clip()).to_dict(), "clips": [{**vars(clip()), "trans_in": "dip", "trans_out": "dip"}]}
+    c = Project.from_dict(old).clips[0]
+    assert (c.trans_in, c.trans_out) == ("blend", "blend")
+
+
 @ffmpeg
-def test_dip_to_black(pictures, render):
-    """Two clips in a row: out to black, then in from black. What's below stays covered."""
-    a = still(pictures["white"], trim_out=20, trans_out="dip", trans_out_len=10)
-    b = still(pictures["white"], trim_out=20, start=20, trans_in="dip", trans_in_len=10)
-    out, _ = render(project(still(pictures["red"], trim_out=40), a, b))
-    v = region_luma(out, 200, 100, 0, 0)
-    assert v[5] > 230 and v[35] > 230
-    assert v[19] < 20 and v[20] < 20
-    assert v[14] == pytest.approx(16 + 219 / 2, abs=8) == v[25]
+def test_blend_from_the_background(pictures, render, tmp_path):
+    c = still(pictures["white"], w=100, trim_out=20, start=10, trans_in="blend", trans_in_len=10)
+    p = project(c)
+    p.background = "#2060c0"
+    out, _ = render(p)
+    near(frame(out, 5, tmp_path), 150, 50, (0x20, 0x60, 0xc0), 4)
+    near(frame(out, 10, tmp_path), 50, 50, (0x20, 0x60, 0xc0), 4)
+    near(frame(out, 15, tmp_path), 50, 50, (144, 176, 224), 12)
+    near(frame(out, 25, tmp_path), 50, 50, (255, 255, 255), 4)
 
 
 @ffmpeg
@@ -133,17 +139,11 @@ def test_panel_and_preview(window):  # noqa: F811
     assert w.s_tin.isEnabled()
     item = w.canvas.items_by_id[c.id]
     w.set_time(5)
-    img, opacity = item._shown()
+    img, opacity = item._shown(item.image, 1.0)
     assert opacity == 0.25 and img is item.image
     w.set_time(80)
-    img, opacity = item._shown()
+    img, opacity = item._shown(item.image, 1.0)
     assert 0 < opacity < 1 and img is not item.image and img.size() == item.image.size()
-    c.trans_in = "dip"
-    w.set_time(5)
-    img, opacity = item._shown()
-    assert opacity == 1
-    assert img.pixelColor(50, 50).red() == pytest.approx(
-        item.image.pixelColor(50, 50).red() / 4, abs=3)
     assert not w.canvas.grab().isNull() and not w.timeline.grab().isNull()
     w.commit()
     w.undo()

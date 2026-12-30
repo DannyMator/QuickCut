@@ -6,6 +6,7 @@ import tempfile
 
 from .media import PREMULTIPLY, UNPREMULTIPLY, ffmpeg_path
 from .model import DIM_FACTOR, FPS, HOLD_MODES, MIN_DB, Clip, Project
+from .text import render
 
 RATE = 48000               # audio sample rate of exports and the preview
 SPF = RATE // FPS          # samples per frame: a whole number, so audio cuts are frame-exact
@@ -67,11 +68,9 @@ def transition_chain(c: Clip, p: Project, name: str, off: int, length: int) -> s
             (c.trans_out, n_out, b - n_out - 0.5, b)) if kind == "blur" and n)
         chain += (f",format=gbrap,premultiply=inplace=1,sendcmd=c='{cmds}',"
                   f"gblur@{name}=sigma=0.01:steps=2:enable='{on}',{UNPREMULTIPLY}")
-    for way, kind, n, at in (("in", c.trans_in, n_in, a), ("out", c.trans_out, n_out, b - 1 - n_out)):
+    for way, n, at in (("in", n_in, a), ("out", n_out, b - 1 - n_out)):
         if n:
-            # a dip darkens the picture, the others make it transparent
-            alpha = "" if kind == "dip" else ":alpha=1"
-            chain += f",format=gbrap,fade=t={way}:st={at / FPS:.6f}:d={n / FPS:.6f}{alpha}"
+            chain += f",format=gbrap,fade=t={way}:st={at / FPS:.6f}:d={n / FPS:.6f}:alpha=1"
     return chain
 
 
@@ -130,21 +129,36 @@ def build_mix_command(p: Project, out_path: str) -> list[str] | None:
             "-f", "s16le", "-c:a", "pcm_s16le", "-ar", str(RATE), "-ac", "2", out_path]
 
 
-def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], str, int]:
-    """Return (ffmpeg args, filter script path, total frames)."""
+def build_command(p: Project, out_path: str, crf: int = 18,
+                  work_dir: str | None = None) -> tuple[list[str], str, int]:
+    """Return (ffmpeg args, filter script path, total frames). The script and the images of
+    texts go in work_dir (default: the temp folder); delete them after the export."""
     total = max(1, p.comp_out - p.comp_in)
     W, H = _even(p.width), _even(p.height)
     args = [ffmpeg_path(), "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
-    graph = [f"color=c=black:s={W}x{H}:r={FPS}:d={total / FPS:.6f}[base]"]
+    graph = [f"color=c=0x{p.background.lstrip('#')}:s={W}x{H}:r={FPS}:d={total / FPS:.6f}[base]"]
     last = "base"
     n = 0
     for c in p.clips:  # bottom -> top
         if not c.visible:
             continue
-        cw, ch = c.crop_w, c.crop_h
-        ow, oh = _even(c.w), _even(c.h)
-        look = (f"crop={cw}:{ch}:{c.crop_l}:{c.crop_t}:exact=1,"
-                f"scale={ow}:{oh}:flags=lanczos")
+        path, x, y = c.path, round(c.x), round(c.y)
+        if c.text:
+            drawn = render(c, W, H)
+            if not drawn:
+                continue
+            img, x, y = drawn
+            fd, path = tempfile.mkstemp(prefix="quickcut_text_", suffix=".png", dir=work_dir)
+            os.close(fd)
+            if not img.save(path):
+                raise OSError(f"Couldn't write {path}")
+            still = "format=gbrap"         # drawn at its final size, mask included
+        else:
+            cw, ch = c.crop_w, c.crop_h
+            ow, oh = _even(c.w), _even(c.h)
+            look = (f"crop={cw}:{ch}:{c.crop_l}:{c.crop_t}:exact=1,"
+                    f"scale={ow}:{oh}:flags=lanczos")
+            still = f"{PREMULTIPLY},{look},{UNPREMULTIPLY}"
         segments = []          # (input args, filters, offset, length)
         k = 1 - DIM_FACTOR
         dim = f",colorchannelmixer=rr={k}:gg={k}:bb={k}"
@@ -156,7 +170,7 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
             spans += [(length, off, dimmed) for _, length, off, dimmed in held]
             plays = held = []
             for length, off, dimmed in spans:
-                segments.append(([], f"trim=end_frame=1,{PREMULTIPLY},{look},{UNPREMULTIPLY}"
+                segments.append(([], f"trim=end_frame=1,{still}"
                                      f"{dim if dimmed else ''},"
                                      f"loop=loop={length - 1}:size=1:start=0", off, length))
         for src_a, length, off in plays:
@@ -174,13 +188,13 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
                              f"loop=loop={length - 1}:size=1:start=0,"
                              f"{look}{dim if dimmed else ''}", off, length))
         for in_args, chain, off, length in segments:
-            args += in_args + ["-i", c.path]
+            args += in_args + ["-i", path]
             # timestamps in whole frames (timebase 1/FPS): N-th frame lands exactly at
             # off+N. Float second offsets got truncated a frame early and left gaps.
             graph.append(f"[{n}:v]{chain},settb=1/{FPS},setpts=N+{off}"
                          f"{transition_chain(c, p, f'b{n}', off, length)}[v{n}]")
             graph.append(
-                f"[{last}][v{n}]overlay=x={round(c.x)}:y={round(c.y)}"
+                f"[{last}][v{n}]overlay=x={x}:y={y}"
                 f":eof_action=pass:format=auto[o{n}]")
             last = f"o{n}"
             n += 1
@@ -190,7 +204,7 @@ def build_command(p: Project, out_path: str, crf: int = 18) -> tuple[list[str], 
     graph += audio_chains
     sound = ["-map", "[aout]", *AUDIO_ARGS] if audio_chains else ["-an"]
 
-    fd, script = tempfile.mkstemp(prefix="quickcut_", suffix=".txt")
+    fd, script = tempfile.mkstemp(prefix="quickcut_", suffix=".txt", dir=work_dir)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(";\n".join(graph))
     args += ["-/filter_complex", script, "-map", "[out]",

@@ -5,6 +5,33 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- **Type on the canvas.** Double-click a text to change its words right there. Click to move the cursor, drag or Shift+click to select, and double-click to select a word. Esc or a click outside the text ends it. New texts start this way too.
+- **Split any clip.** S cuts the selected video, GIF, image or text in two at the playhead, as it already did for audio. If a clip loops, only the second part keeps repeating.
+- **Rename clips** with F2. Only the name in QuickCut changes, never the file.
+- **Numbered copies.** Duplicating or splitting `clip.mp4` adds `clip_002.mp4`, then `clip_003.mp4`.
+- **Background colour** for the canvas, under **Composition**.
+- **Drag transitions on the timeline.** A thin line marks where each one ends; drag it to change the length.
+
+### Changed
+- **+ Add** is now **Import** and **+ Text** is **Add Text**. In the menus, they and **Import Audio…** moved from **Edit** to **File**.
+- **Start at playhead** in the Clip panel is now **To playhead**, as in the Audio panel.
+- Texts are named after their first 40 characters at most.
+- Splitting inside a fade shortens the fade to fit.
+- Texts are drawn directly on the canvas and only become images when you export, so long and large texts no longer slow down typing. They're sharp at any zoom, and the export matches the canvas.
+- Ctrl+Z and Ctrl+Y in the Text panel are now the same undo as everywhere else, so they also cover the style and position.
+- Projects saved with this version may not open in 0.7.0 if a text was resized or cropped. Names and the background colour are lost there.
+
+### Removed
+- **Dip to black.** Blend does the same over a black background. Projects that use it get a Blend instead, which looks different where another clip is underneath.
+- The **Remove** button under the clip list. Use Delete or **Edit ▸ Remove Clip**.
+
+### Fixed
+- Making a text much smaller and larger again could remove its outline.
+- Resizing a text past 1000 px snapped back to a smaller size.
+- Ctrl+Z did nothing right after adding a text.
+- Changing a cropped text removed the crop.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

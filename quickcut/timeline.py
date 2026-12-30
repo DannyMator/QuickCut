@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QStyle, QStyleOptionButton, QWidget
 
 from .audio import WAVE_PER_FRAME
-from .model import FPS, HOLD_MODES, MIN_DB, AudioClip, fmt_time
+from .model import FPS, HOLD_MODES, MIN_DB, AudioClip, Clip, fmt_time
 
 LABEL_W = 170
 CHECK_PX = 14          # track checkbox size
@@ -22,6 +22,7 @@ EDGE_PX = 7
 SNAP_PX = 7
 DRAG_PX = 4            # mouse travel before a press on a clip becomes a drag
 FADE_PX = 5            # half the size of a fade handle
+TRANS_PX = 4           # how close to a transition's line the mouse grabs it
 FADE_H = 11            # height of the strip at the top of a bar where fades are dragged
 FIT_MARGIN = 0.02      # empty space on each side after fit(), as a share of the range
 MIN_SPAN = 10          # frames, when zoomed all the way in
@@ -36,6 +37,8 @@ COL_AUDIO = QColor(38, 112, 88)
 COL_AUDIO_SEL = QColor(48, 144, 112)
 COL_WAVE = QColor(150, 235, 200)
 COL_FADE = QColor(255, 255, 255, 170)
+COL_GRIP = QColor(255, 255, 255, 120)
+COL_TRANS = QColor(255, 255, 255, 75)       # quieter than the grips at the ends
 COL_HIDDEN = QColor(90, 90, 90)
 COL_CUT = QColor(66, 66, 70)      # trimmed-away part of the source
 COL_PLAY = QColor(240, 70, 70)
@@ -202,8 +205,26 @@ class Timeline(QWidget):
                 p.drawEllipse(QPointF(x, top + 3), FADE_PX - 1.5, FADE_PX - 1.5)
         p.restore()
 
+    # ---- transitions ----------------------------------------------------
+    def transition_bars(self, c) -> dict[str, float]:
+        """x of the line that ends each transition of a clip ("trans_in", "trans_out")."""
+        shown = (c.transitions(self.project.comp_in, self.project.comp_out)
+                 if isinstance(c, Clip) else None)
+        if not shown or (shown[1] - shown[0]) * self.pps() < 6 * EDGE_PX:
+            return {}
+        a, b, n_in, n_out = shown
+        # kept clear of the bar's ends, which trim
+        gap = EDGE_PX + TRANS_PX
+        lo, hi = self.fx(a) + gap, self.fx(b) - gap
+        bars = {}
+        if n_in:
+            bars["trans_in"] = min(max(self.fx(a + n_in), lo), hi)
+        if n_out:
+            bars["trans_out"] = max(min(self.fx(b - n_out), hi), lo)
+        return bars
+
     def _paint_transitions(self, p, c, y: int):
-        """Dark wedges where a clip appears and disappears."""
+        """Dark wedges where a clip appears and disappears, and the lines that drag them."""
         shown = c.transitions(self.project.comp_in, self.project.comp_out)
         if not shown:
             return
@@ -219,6 +240,8 @@ class Timeline(QWidget):
                 p.drawPolygon(QPolygonF([QPointF(x, top), QPointF(self.fx(inner), top),
                                          QPointF(x, bottom)]))
         p.restore()
+        for x in self.transition_bars(c).values():
+            p.fillRect(QRectF(x - 1, top, 2, bottom - top), COL_TRANS)
 
     # ---- painting -------------------------------------------------------
     def paintEvent(self, _):
@@ -309,8 +332,8 @@ class Timeline(QWidget):
             else:
                 self._paint_transitions(p, c, y)
             # grips
-            p.fillRect(QRectF(x0, y + 4, 3, ROW_H - 8), QColor(255, 255, 255, 120))
-            p.fillRect(QRectF(x1 - 3, y + 4, 3, ROW_H - 8), QColor(255, 255, 255, 120))
+            p.fillRect(QRectF(x0, y + 4, 3, ROW_H - 8), COL_GRIP)
+            p.fillRect(QRectF(x1 - 3, y + 4, 3, ROW_H - 8), COL_GRIP)
             p.setPen(QColor(255, 255, 255))
             label = f"{c.length / FPS:.2f}s" + ("  ⟳" if c.loops else "")
             if not audio and c.has_sound:
@@ -380,6 +403,11 @@ class Timeline(QWidget):
             # the nearer one, so both can be reached when they meet
             d, kind = min((abs(x - hx), k) for hx, k in zip(handles, ("fade_in", "fade_out")))
             if d <= FADE_PX + 1:
+                return kind, c
+        bars = self.transition_bars(c)
+        if bars:
+            d, kind = min((abs(x - bx), k) for k, bx in bars.items())
+            if d <= TRANS_PX and d < min(abs(x - x0), abs(x - x1)):
                 return kind, c
         if abs(x - x0) <= EDGE_PX:
             return "trim_in", c
@@ -457,12 +485,14 @@ class Timeline(QWidget):
         if kind == "seek":
             self.seek.emit(max(0, self.xf(e.position().x())))
         if kind in ("seek", "in", "out", "move", "layer", "trim_in", "trim_out", "fade_in",
-                    "fade_out"):
+                    "fade_out", "trans_in", "trans_out"):
             span = c.sound_span(self.project.comp_in, self.project.comp_out) if c else None
             self.drag = {"kind": kind, "clip": c, "pos": e.position(),
                          "started": c is None, "f0": self.xf(e.position().x()),
                          "start": c.start if c else 0, "tin": c.trim_in if c else 0,
                          "tout": c.trim_out if c else 0, "moved": False,
+                         "shown": c.transitions(self.project.comp_in, self.project.comp_out)
+                         if kind.startswith("trans") else None,
                          "span": span, "fades": c.fades(span) if span else (0, 0)}
         self.update()
 
@@ -475,6 +505,7 @@ class Timeline(QWidget):
             kind, _ = self._hit(e.position())
             self.setCursor({"trim_in": Qt.SizeHorCursor, "trim_out": Qt.SizeHorCursor,
                             "in": Qt.SizeHorCursor, "out": Qt.SizeHorCursor,
+                            "trans_in": Qt.SizeHorCursor, "trans_out": Qt.SizeHorCursor,
                             "fade_in": Qt.PointingHandCursor,
                             "fade_out": Qt.PointingHandCursor,
                             "move": Qt.OpenHandCursor,
@@ -490,7 +521,8 @@ class Timeline(QWidget):
                 return
             d["started"] = True
             # a bar drag is either timing or layering, decided by its first direction
-            if abs(by.y()) > abs(by.x()) and not d["kind"].startswith("fade"):
+            if abs(by.y()) > abs(by.x()) and not d["kind"].startswith(
+                    ("fade", "trans")):
                 d["kind"] = "layer"
             if d["kind"] == "layer":
                 self.setCursor(Qt.SizeVerCursor)
@@ -515,6 +547,16 @@ class Timeline(QWidget):
         elif d["kind"] == "fade_out":
             room = d["span"][1] - d["span"][0] - d["fades"][0]
             c.fade_out = min(max(0, d["fades"][1] - df), room)
+        elif d["kind"] == "trans_in":
+            a, b, n_in, n_out = d["shown"]
+            end = a + n_in + df
+            c.trans_in_len = max(1, min((end if free else self._snap(end, c)) - a,
+                                        b - a - 1 - n_out))
+        elif d["kind"] == "trans_out":
+            a, b, n_in, n_out = d["shown"]
+            begin = b - n_out + df
+            c.trans_out_len = max(1, min(b - (begin if free else self._snap(begin, c)),
+                                         b - a - 1 - n_in))
         elif d["kind"] == "move":
             s = d["start"] + df
             if not free:

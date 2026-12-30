@@ -11,10 +11,15 @@ Requirements: Python 3.11+, with `ffmpeg` and `ffprobe` on PATH (`winget install
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
-.venv\Scripts\python -m quickcut
 ```
 
-To open a project directly: `.venv\Scripts\python -m quickcut "path\to\project.qcut"`.
+Then start the app with:
+
+```powershell
+.\run
+```
+
+It runs the code next to `run.cmd`. In a git worktree under this folder it uses the main checkout's `.venv`, so worktrees don't need their own. To open a project directly: `.\run "path\to\project.qcut"`.
 
 ## Layout
 
@@ -29,10 +34,10 @@ quickcut/        app package
   updates.py     update check (latest.json from quickcut-releases)
   selfupdate.py  download an update and hand over to the installer
   resources/     app icon
-  canvas.py      canvas view and clip handles
+  canvas.py      canvas view, clip handles, typing in texts
   timeline.py    timeline widget
   sound_panel.py Audio panel
-  text.py        draws text clips as images
+  text.py        lays out and draws text clips, for the canvas and the export
   text_panel.py  Text panel
   main_window.py window, panels, file + export
 tests/           pytest suite (makes its own fixtures)
@@ -40,6 +45,7 @@ tools/           dev scripts (make_icon.py, release.py, publish_public.py, test_
 .github/         CI and release workflows
 packaging/       deps.json, fetch_deps.py, PyInstaller spec, Inno Setup script
 docs/            README screenshot
+run.cmd          starts the app from source
 build.ps1        one-command installer build
 ```
 

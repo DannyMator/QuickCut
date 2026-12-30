@@ -264,10 +264,6 @@ class ProxyManager(QObject):
         self.running[path] = job.ffmpeg
         self.pool.start(job)
 
-    def add(self, path: str, info: ProxyInfo):
-        """Use a preview that was made elsewhere (drawn text)."""
-        self.infos[path] = info
-
     def stop(self):
         """Abandon unfinished previews (they're rebuilt when needed), so the app can exit."""
         self.pool.clear()

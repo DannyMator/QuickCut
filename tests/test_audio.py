@@ -332,10 +332,10 @@ class TestEditor:
         w, a = with_tone
         a.fade_in = a.fade_out = 5
         w.set_time(0)
-        w.split_audio()
+        w.split_clip()
         assert len(w.project.audio) == 1               # nothing to cut there
         w.set_time(25)
-        w.split_audio()
+        w.split_clip()
         a, b = w.project.audio
         assert (a.trim_in, a.trim_out, a.start, a.fade_in, a.fade_out) == (0, 25, 0, 5, 0)
         assert (b.trim_in, b.trim_out, b.start, b.fade_in, b.fade_out) == (25, 60, 25, 0, 5)

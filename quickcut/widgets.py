@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QValidator
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QValidator
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar,
-    QPushButton, QSpinBox, QToolButton, QVBoxLayout,
+    QColorDialog, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+    QPushButton, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
 )
 
-from .model import FPS, fmt_time
+from .model import FPS, MAX_NAME, fmt_time
 
 
 class TimeSpin(QSpinBox):
@@ -42,6 +42,51 @@ class TimeSpin(QSpinBox):
         if re.fullmatch(r"[\d:.]*", text.strip()):
             return QValidator.Acceptable, text, pos
         return QValidator.Invalid, text, pos
+
+
+class ColorButton(QPushButton):
+    picked = Signal()
+
+    def __init__(self, tip: str):
+        super().__init__()
+        self.setToolTip(tip)
+        self.setFixedWidth(44)
+        self.color = "#ffffff"
+        self.clicked.connect(self._pick)
+
+    def set_color(self, color: str):
+        self.color = color
+        self.setStyleSheet(f"background:{color}; border:1px solid #777; min-height:18px")
+
+    def _pick(self):
+        c = QColorDialog.getColor(QColor(self.color), self.window(), self.toolTip())
+        if c.isValid():
+            self.set_color(c.name())
+            self.picked.emit()
+
+
+class NameEditor(QStyledItemDelegate):
+    """Renames a clip in the clip list of the main window. The marks in front of the names
+    ("T", a note) aren't part of them."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def createEditor(self, parent, option, index):
+        edit = QLineEdit(parent)
+        edit.setAcceptDrops(False)       # the main window handles dropped files
+        return edit
+
+    def setEditorData(self, edit, index):
+        c = self.window.project.find(index.data(Qt.UserRole))
+        if c:
+            edit.setMaxLength(max(MAX_NAME, len(c.name)))     # file names can be longer
+            edit.setText(c.name)
+            edit.selectAll()
+
+    def setModelData(self, edit, model, index):
+        self.window.set_clip_name(self.window.clip_list.item(index.row()), edit.text())
 
 
 class UpdateBar(QFrame):
@@ -128,6 +173,7 @@ SHORTCUTS = [
         ("Ctrl + drag a clip", "Move the image inside its mask"),
         ("Ctrl + drag a corner", "Scale the image inside its mask"),
         ("Alt while dragging", "Turn off snapping"),
+        ("Double-click a text", "Type in it; Esc or a click outside ends"),
         ("Wheel", "Zoom"),
         ("Middle-drag", "Pan"),
         ("F", "Fit the canvas in view"),
@@ -143,6 +189,7 @@ SHORTCUTS = [
         ("Drag a clip sideways", "Change when it starts"),
         ("Drag a clip or its name up/down", "Change its layer"),
         ("Drag a clip's ends", "Trim it, or change how long an image shows"),
+        ("Drag the thin line in a clip", "Change how long its transition takes"),
         ("Drag the dots on an audio track", "Fade in and out"),
         ("Alt while dragging", "Turn off snapping"),
         ("Checkbox by the name", "Turn the track on or off"),
@@ -160,12 +207,13 @@ SHORTCUTS = [
         ("M", "Mute the preview"),
      ]),
      ("Editing", [
-        ("Ctrl + I", "Add clips"),
-        ("Ctrl + Shift + I", "Add audio, or the sound of a video"),
+        ("Ctrl + I", "Import clips"),
+        ("Ctrl + Shift + I", "Import audio, or the sound of a video"),
         ("Ctrl + T", "Add text at the playhead"),
-        ("S", "Split the selected audio track at the playhead"),
-        ("Drop files on the window", "Add them, starting at 0"),
-        ("Drop files on the timeline", "Add them, starting at the mouse"),
+        ("S", "Split the selected clip or audio track at the playhead"),
+        ("F2", "Rename the selected clip (not its file)"),
+        ("Drop files on the window", "Import them, starting at 0"),
+        ("Drop files on the timeline", "Import them, starting at the mouse"),
         ("Ctrl + D", "Duplicate the selected clip"),
         ("Delete", "Remove the selected clip"),
         ("Ctrl + Z", "Undo"),

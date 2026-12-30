@@ -1,11 +1,15 @@
 """Composition preview: a QGraphicsView where clips can be moved, resized and cropped."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QTextCursor,
+    QTextDocument, QTransform,
+)
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView
 
 from .model import DIM_FACTOR, Clip
+from .text import TextLayout, compose, text_transform, whole_rect
 
 HANDLE_PX = 9      # handle size in screen pixels
 SNAP_PX = 8        # snap distance in screen pixels
@@ -28,7 +32,7 @@ class ClipItem(QGraphicsItem):
         self.active = False        # clip shows at the playhead (playing or held)
         self.dim = False           # held frame shown dimmed
         self.transition = ("none", 1.0)   # kind, how far it has appeared
-        self._dim_cache = None     # (image cache key and darkness, darkened QImage)
+        self._dim_cache = None     # (image cache key, darkened QImage)
         self._blur_cache = None    # (image cache key and strength, blurred QImage)
         self.drag = None
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
@@ -87,24 +91,24 @@ class ClipItem(QGraphicsItem):
         return None
 
     # ---- painting -------------------------------------------------------
-    def _dimmed(self, dark: float = DIM_FACTOR) -> QImage:
-        """The current frame, darkened where it isn't transparent."""
-        key = self.image.cacheKey(), dark
+    def _dimmed(self, img: QImage) -> QImage:
+        """img, darkened where it isn't transparent."""
+        key = img.cacheKey()
         if self._dim_cache is None or self._dim_cache[0] != key:
-            img = self.image.copy()
+            img = img.copy()
             if img.hasAlphaChannel():
                 img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
             p = QPainter(img)
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
-            p.fillRect(img.rect(), QColor(0, 0, 0, round(255 * dark)))
+            p.fillRect(img.rect(), QColor(0, 0, 0, round(255 * DIM_FACTOR)))
             p.end()
             self._dim_cache = key, img
         return self._dim_cache[1]
 
-    def _blurred(self, img: QImage, amount: float) -> QImage:
-        """img with about the export's blur: scaled down, then smoothly back up."""
-        k = 2 * self.clip.blur * amount * img.width() * self.clip.crop_w \
-            / self.clip.src_w / max(1, self.clip.w)
+    def _blurred(self, img: QImage, amount: float, density: float) -> QImage:
+        """img with about the export's blur: scaled down, then smoothly back up.
+        density: pixels of img per canvas pixel."""
+        k = 2 * self.clip.blur * amount * density
         if k <= 1:
             return img
         key = img.cacheKey(), k
@@ -114,20 +118,17 @@ class ClipItem(QGraphicsItem):
             self._blur_cache = key, small.scaled(img.size(), *how)
         return self._blur_cache[1]
 
-    def _shown(self) -> tuple[QImage, float]:
-        """The current frame as it plays (dimmed, in transition) and its opacity."""
+    def _shown(self, img: QImage, density: float) -> tuple[QImage, float]:
+        """img as it plays (dimmed, in transition) and its opacity."""
         kind, amount = self.transition
-        light = (1 - DIM_FACTOR if self.dim else 1) * (amount if kind == "dip" else 1)
-        img = self._dimmed(1 - light) if light < 1 else self.image
+        if self.dim:
+            img = self._dimmed(img)
         if kind == "blur":
-            img = self._blurred(img, 1 - amount)
-        return img, amount if kind in ("blend", "blur") else 1.0
+            img = self._blurred(img, 1 - amount, density)
+        return img, amount
 
-    def paint(self, painter: QPainter, option, widget=None):
+    def _paint_picture(self, painter: QPainter):
         r = self.rect()
-        sel = self.isSelected()
-        if not self.active and not sel:
-            return
         if self.image is not None:
             info = self.view.proxies.info(self.clip.path)
             sx = info.w / self.clip.src_w if info else 1
@@ -135,10 +136,12 @@ class ClipItem(QGraphicsItem):
             src = QRectF(self.clip.crop_l * sx, self.clip.crop_t * sy,
                          self.clip.crop_w * sx, self.clip.crop_h * sy)
             painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            if sel and self._masking():  # ghost of what's outside the mask
+            if self._masking():  # ghost of what's outside the mask
                 painter.setOpacity(0.25)
                 painter.drawImage(self._full_rect(), self.image)
-            img, opacity = self._shown() if self.active else (self.image, 0.35)
+            density = self.image.width() * self.clip.crop_w / self.clip.src_w / max(1, self.clip.w)
+            img, opacity = (self._shown(self.image, density) if self.active
+                            else (self.image, 0.35))
             painter.setOpacity(opacity)
             painter.drawImage(r, img, src)
             painter.setOpacity(1.0)
@@ -146,7 +149,14 @@ class ClipItem(QGraphicsItem):
             painter.fillRect(r, QColor(60, 60, 70))
             painter.setPen(QColor(200, 200, 200))
             painter.drawText(r, Qt.AlignCenter, f"{self.clip.name}\n(building preview…)")
-        if sel:
+
+    def paint(self, painter: QPainter, option, widget=None):
+        r = self.rect()
+        sel = self.isSelected()
+        if not self.active and not sel:
+            return
+        self._paint_picture(painter)
+        if sel and self.view.editing != self.clip.id:
             scale = self.view.transform().m11()
             pen = QPen(COL_CROP if self._masking() else COL_RESIZE, 1.5 / scale)
             if not self.active:
@@ -169,9 +179,12 @@ class ClipItem(QGraphicsItem):
 
     # ---- interaction ----------------------------------------------------
     def hoverMoveEvent(self, e):
-        hid = self._handle_at(e.pos())
+        editing = self.view.editing == self.clip.id
+        hid = None if editing else self._handle_at(e.pos())
         if hid is None:
-            if not self.isSelected():
+            if editing:
+                self.setCursor(Qt.IBeamCursor)
+            elif not self.isSelected():
                 self.setCursor(Qt.ArrowCursor)
             elif e.modifiers() & Qt.ControlModifier:
                 self.setCursor(Qt.OpenHandCursor)
@@ -362,6 +375,73 @@ class ClipItem(QGraphicsItem):
         c.h = round(c.crop_h * ky)
 
 
+class TextItem(ClipItem):
+    """A text. It's drawn for the pixels on screen, so it's sharp at any zoom and long texts
+    cost no more than what shows of them."""
+
+    def __init__(self, clip: Clip, view: "CanvasView"):
+        self._layout = None
+        self._drawn = {}           # whole or masked -> (what it was drawn for, QImage)
+        super().__init__(clip, view)
+
+    @property
+    def layout(self) -> TextLayout:
+        if self._layout is None or self._layout.style != self.clip.text:
+            self._layout = TextLayout(self.clip.text)
+        return self._layout
+
+    def _draw(self, painter: QPainter, whole: bool = False):
+        """(image, where it goes in the window, its pixels per canvas pixel)"""
+        c = self.clip
+        dpr = painter.device().devicePixelRatioF()
+        view = (QTransform.fromTranslate(-self.x(), -self.y()) * painter.worldTransform()
+                * QTransform.fromScale(dpr, dpr))
+        box = whole_rect(c) if whole else QRectF(c.x, c.y, c.w, c.h)
+        window = painter.viewport()
+        window = QRectF(window.x() * dpr, window.y() * dpr, window.width() * dpr,
+                        window.height() * dpr).toAlignedRect()
+        rect: QRect = view.mapRect(box).toAlignedRect().intersected(window)
+        t = text_transform(c) * view
+        key = (self.layout, rect.getRect(), (c.crop_l, c.crop_t, c.crop_r, c.crop_b),
+               (t.m11(), t.m22(), t.dx(), t.dy()))
+        if self._drawn.get(whole, (None,))[0] != key:
+            img = compose(c, self.layout, view, rect, whole)
+            img.setDevicePixelRatio(dpr)
+            self._drawn[whole] = key, img
+        return self._drawn[whole][1], QPointF(rect.x() / dpr, rect.y() / dpr), view.m11()
+
+    def _paint_picture(self, painter: QPainter):
+        editing = self.view.editing == self.clip.id
+        c = self.clip
+        masked = c.crop_l or c.crop_t or c.crop_r or c.crop_b
+        parts = []
+        if self._masking() or editing and masked:      # ghost of what's outside the mask
+            img, at, _ = self._draw(painter, whole=True)
+            parts.append((img, at, 0.25))
+        img, at, density = self._draw(painter)
+        opacity = 1.0
+        if not editing and not img.isNull():
+            if self.active:
+                img, opacity = self._shown(img, density)
+                img.setDevicePixelRatio(painter.device().devicePixelRatioF())
+            else:
+                opacity = 0.35
+        painter.save()
+        painter.resetTransform()
+        for img, at, opacity in [*parts, (img, at, opacity)]:
+            if not img.isNull():
+                painter.setOpacity(opacity)
+                painter.drawImage(at, img)
+        painter.restore()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and not e.modifiers() & Qt.ControlModifier:
+            self.view.start_editing(self.clip.id, e.scenePos())
+            e.accept()
+        else:
+            super().mouseDoubleClickEvent(e)
+
+
 class CanvasView(QGraphicsView):
     clipEdited = Signal(str, bool)   # clip id, finished (mouse released)
 
@@ -381,6 +461,17 @@ class CanvasView(QGraphicsView):
         # track Ctrl anywhere in the app so handles recolor without moving the mouse
         self.ctrl_held = False
         QApplication.instance().installEventFilter(self)
+        # typing in a text; the Text panel shares its document, and saves what's typed
+        self.editing: str | None = None    # id of the text clip being typed in
+        self.text_panel = None
+        self.text_cursor: QTextCursor | None = None
+        self._composing = ""               # what an input method hasn't finished yet
+        self._up_down_x = None             # keeps the column when passing short lines
+        self._selecting = False
+        self._blink_on = True
+        self._blink = QTimer(self)
+        self._blink.setInterval(max(200, QApplication.cursorFlashTime() // 2))
+        self._blink.timeout.connect(self._on_blink)
 
     def eventFilter(self, obj, ev):
         t = ev.type()
@@ -400,16 +491,18 @@ class CanvasView(QGraphicsView):
 
     def rebuild(self):
         sel = self.selected_id()
+        self.scene().blockSignals(True)      # the selection comes back below
         self.scene().clear()
         self.items_by_id = {}
         for z, c in enumerate(self.project.clips):
-            item = ClipItem(c, self)
+            item = (TextItem if c.text else ClipItem)(c, self)
             item.setZValue(z)
             self.scene().addItem(item)
             self.items_by_id[c.id] = item
         self.update_scene_rect()
         if sel in self.items_by_id:
             self.items_by_id[sel].setSelected(True)
+        self.scene().blockSignals(False)
 
     def restack(self):
         """Match item stacking to the project's layer order."""
@@ -438,6 +531,8 @@ class CanvasView(QGraphicsView):
         return None
 
     def select(self, clip_id: str | None):
+        if self.editing and clip_id != self.editing:
+            self.stop_editing()
         self.scene().blockSignals(True)
         self.scene().clearSelection()
         if clip_id in self.items_by_id:
@@ -455,13 +550,15 @@ class CanvasView(QGraphicsView):
             item.dim = bool(disp) and disp[1] == "hold_dim"
             item.transition = c.transition_at(t, self.project.comp_in, self.project.comp_out)
             item.setVisible(c.visible)
-            item.image = self.proxies.frame(c.path, disp[0] if disp else c.trim_in)
+            if not c.text:
+                item.image = self.proxies.frame(c.path, disp[0] if disp else c.trim_in)
             item.update()
 
     # ---- drawing --------------------------------------------------------
     def drawBackground(self, painter, rect):
         super().drawBackground(painter, rect)
-        painter.fillRect(QRectF(0, 0, self.project.width, self.project.height), QColor("black"))
+        painter.fillRect(QRectF(0, 0, self.project.width, self.project.height),
+                         QColor(self.project.background))
 
     def drawForeground(self, painter, rect):
         W, H = self.project.width, self.project.height
@@ -473,6 +570,236 @@ class CanvasView(QGraphicsView):
         painter.setPen(QPen(QColor(120, 120, 130), 1 / self.transform().m11()))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(QRectF(0, 0, W, H))
+        if self.editing in self.items_by_id:
+            self._draw_editor(painter, self.items_by_id[self.editing])
+
+    # ---- typing in a text ----------------------------------------------
+    def start_editing(self, clip_id: str, at: QPointF | None = None):
+        """Type in a text on the canvas. The cursor goes to a point, or selects everything."""
+        item = self.items_by_id.get(clip_id)
+        if not isinstance(item, TextItem) or self.text_panel is None:
+            return
+        if self.selected_id() != clip_id:
+            self.scene().clearSelection()
+            item.setSelected(True)
+        self.editing = clip_id
+        self.text_cursor = QTextCursor(self.document())
+        self.setFocus()
+        self.setAttribute(Qt.WA_InputMethodEnabled, True)
+        if at is None:
+            self.text_cursor.select(QTextCursor.Document)
+        else:
+            self._put_cursor(at)
+        item.setCursor(Qt.IBeamCursor)
+        self._typed()
+
+    def stop_editing(self):
+        if not self.editing:
+            return
+        item = self.items_by_id.get(self.editing)
+        self.editing = self.text_cursor = None
+        self._selecting, self._composing = False, ""
+        self._blink.stop()
+        self.setAttribute(Qt.WA_InputMethodEnabled, False)
+        if item:
+            item.unsetCursor()
+        self.viewport().update()
+
+    def document(self) -> QTextDocument:
+        return self.text_panel.words.document()
+
+    def _on_blink(self):
+        self._blink_on = not self._blink_on
+        self.viewport().update()
+
+    def _typed(self, keep_column: bool = False):
+        """After the cursor moved: show it."""
+        if not keep_column:
+            self._up_down_x = None
+        self._blink_on = True
+        self._blink.start()
+        QGuiApplication.inputMethod().update(Qt.ImQueryAll)
+        self.viewport().update()
+
+    def _edited_item(self) -> TextItem:
+        return self.items_by_id[self.editing]
+
+    def _put_cursor(self, at: QPointF, keep: bool = False):
+        """Move the cursor to a point on the canvas. keep: select up to there."""
+        item = self._edited_item()
+        back, _ = text_transform(item.clip).inverted()
+        self.text_cursor.setPosition(item.layout.hit(back.map(at)),
+                                 QTextCursor.KeepAnchor if keep else QTextCursor.MoveAnchor)
+
+    def _caret_rect(self) -> QRectF:
+        """The cursor on the canvas."""
+        item = self._edited_item()
+        return text_transform(item.clip).mapRect(item.layout.caret(self.text_cursor.position()))
+
+    def _in_edited_text(self, pos) -> bool:
+        return whole_rect(self._edited_item().clip).contains(self.mapToScene(pos.toPoint()))
+
+    def _draw_editor(self, painter: QPainter, item: TextItem):
+        px = 1 / self.transform().m11()
+        c = item.clip
+        painter.setPen(QPen(COL_RESIZE, 1.5 * px))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(whole_rect(c))
+        if not self.hasFocus():
+            return
+        to_canvas = text_transform(c)
+        for r in item.layout.selection(self.text_cursor.selectionStart(), self.text_cursor.selectionEnd()):
+            painter.fillRect(to_canvas.mapRect(r), QColor(56, 168, 255, 110))
+        r = self._caret_rect()
+        if self._composing:
+            painter.save()
+            at = painter.worldTransform().map(r.topLeft())
+            painter.resetTransform()
+            font = painter.font()
+            font.setPixelSize(max(14, min(72, round(r.height() / px * 0.8))))
+            font.setUnderline(True)
+            painter.setFont(font)
+            m = painter.fontMetrics()
+            box = QRectF(at.x(), at.y(), m.horizontalAdvance(self._composing) + 8, m.height() + 4)
+            painter.fillRect(box, QColor(30, 30, 34))
+            painter.setPen(QColor("white"))
+            painter.drawText(box, Qt.AlignCenter, self._composing)
+            painter.restore()
+        elif self._blink_on:
+            painter.fillRect(QRectF(r.x() - 1.5 * px, r.y(), 3 * px, r.height()), QColor("black"))
+            painter.fillRect(QRectF(r.x() - 0.5 * px, r.y(), px, r.height()), QColor("white"))
+
+    def _insert(self, text: str):
+        self.text_cursor.insertText(text)
+
+    def _copy(self, cut: bool = False):
+        if self.text_cursor.hasSelection():
+            text = self.text_cursor.selectedText().replace("\u2029", "\n").replace("\u2028", "\n")
+            QGuiApplication.clipboard().setText(text)
+            if cut:
+                self.text_cursor.removeSelectedText()
+
+    def _paste(self):
+        text = QGuiApplication.clipboard().text()
+        if text:
+            self._insert(text.replace("\r\n", "\n").replace("\r", "\n"))
+
+    def _erase(self, move):
+        if not self.text_cursor.hasSelection():
+            self.text_cursor.movePosition(move, QTextCursor.KeepAnchor)
+        self.text_cursor.removeSelectedText()
+
+    def _move(self, key, ctrl: bool, keep: bool):
+        mode = QTextCursor.KeepAnchor if keep else QTextCursor.MoveAnchor
+        cur, layout = self.text_cursor, self._edited_item().layout
+        if key in (Qt.Key_Left, Qt.Key_Right):
+            left = key == Qt.Key_Left
+            if cur.hasSelection() and not keep and not ctrl:
+                cur.setPosition(cur.selectionStart() if left else cur.selectionEnd())
+            else:
+                cur.movePosition((QTextCursor.WordLeft if left else QTextCursor.WordRight) if ctrl
+                                 else (QTextCursor.Left if left else QTextCursor.Right), mode)
+        elif key in (Qt.Key_Home, Qt.Key_End):
+            line = layout.line_of(cur.position())
+            if key == Qt.Key_Home:
+                cur.setPosition(0 if ctrl else layout.start(line), mode)
+            elif ctrl:
+                cur.movePosition(QTextCursor.End, mode)
+            else:
+                cur.setPosition(layout.start(line) + layout.lines[line].length, mode)
+        else:
+            up = key == Qt.Key_Up
+            line = layout.line_of(cur.position())
+            at = layout.caret(cur.position()).center()
+            if self._up_down_x is None:
+                self._up_down_x = at.x()
+            if line == (0 if up else len(layout.lines) - 1):
+                cur.movePosition(QTextCursor.Start if up else QTextCursor.End, mode)
+            else:
+                step = -layout.spacing if up else layout.spacing
+                cur.setPosition(layout.hit(QPointF(self._up_down_x, at.y() + step)), mode)
+
+    def _key_action(self, e):
+        """What a key does while typing in a text, or None if it's not for the text. Undo isn't:
+        the window's covers the typing too."""
+        key, mods = e.key(), e.modifiers()
+        ctrl, shift = bool(mods & Qt.ControlModifier), bool(mods & Qt.ShiftModifier)
+        alt = bool(mods & Qt.AltModifier)
+        if ctrl == alt and e.text() and e.text().isprintable():    # AltGr counts as Ctrl+Alt
+            return lambda: self._insert(e.text())
+        if alt:
+            return None
+        if key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End, Qt.Key_Up, Qt.Key_Down):
+            return lambda: self._move(key, ctrl, shift)
+        if key == Qt.Key_Escape:
+            return self.stop_editing
+        if key in (Qt.Key_Return, Qt.Key_Enter) and not ctrl:
+            return lambda: self._insert("\n")
+        if key == Qt.Key_Insert and ctrl != shift:
+            return self._copy if ctrl else self._paste
+        if key == Qt.Key_Delete and shift:
+            return lambda: self._copy(cut=True)
+        if key == Qt.Key_Backspace:
+            return lambda: self._erase(QTextCursor.PreviousWord if ctrl
+                                       else QTextCursor.PreviousCharacter)
+        if key == Qt.Key_Delete:
+            return lambda: self._erase(QTextCursor.NextWord if ctrl else QTextCursor.NextCharacter)
+        if ctrl and not shift:
+            return {Qt.Key_C: self._copy, Qt.Key_X: lambda: self._copy(cut=True),
+                    Qt.Key_V: self._paste,
+                    Qt.Key_A: lambda: self.text_cursor.select(QTextCursor.Document)}.get(key)
+        return None
+
+    def event(self, e):
+        # letters, Space, Delete and the arrows are shortcuts of the window otherwise
+        if e.type() == QEvent.ShortcutOverride and self.editing and self._key_action(e):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        action = self._key_action(e) if self.editing else None
+        if action is None:
+            return super().keyPressEvent(e)
+        e.accept()
+        action()
+        if self.editing:
+            self._typed(keep_column=e.key() in (Qt.Key_Up, Qt.Key_Down))
+            r = self._caret_rect()
+            shown = self.mapToScene(self.viewport().rect()).boundingRect()
+            if not shown.contains(r.center()):
+                self.ensureVisible(r, 30, 30)
+
+    def inputMethodEvent(self, e):
+        if not self.editing:
+            return super().inputMethodEvent(e)
+        self._composing = e.preeditString()
+        if e.commitString():
+            self._insert(e.commitString())
+        e.accept()
+        self._typed()
+
+    def inputMethodQuery(self, query):
+        if self.editing in self.items_by_id:
+            if query == Qt.ImEnabled:
+                return True
+            if query == Qt.ImCursorRectangle:
+                return QRectF(self.mapFromScene(self._caret_rect()).boundingRect())
+        return super().inputMethodQuery(query)
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)            # turns input methods off
+        self.setAttribute(Qt.WA_InputMethodEnabled, bool(self.editing))
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        # the Text panel, menus and other windows don't end the typing
+        to = QApplication.focusWidget()
+        if (self.editing and e.reason() not in (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason,
+                                                Qt.MenuBarFocusReason)
+                and not (to and self.text_panel.isAncestorOf(to))):
+            self.stop_editing()
+        self.viewport().update()
 
     # ---- navigation: wheel zoom, middle-drag pan -----------------------
     def wheelEvent(self, e):
@@ -485,7 +812,25 @@ class CanvasView(QGraphicsView):
             self._panning = e.position()
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if self.editing and self._in_edited_text(e.position()):
+            if e.button() == Qt.LeftButton:
+                self._put_cursor(self.mapToScene(e.position().toPoint()),
+                                 bool(e.modifiers() & Qt.ShiftModifier))
+                self._selecting = True
+                self._typed()
+            return
+        self.stop_editing()
         super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.editing and self._in_edited_text(e.position()):
+            if e.button() == Qt.LeftButton:
+                self._put_cursor(self.mapToScene(e.position().toPoint()))
+                self.text_cursor.select(QTextCursor.WordUnderCursor)
+                self._typed()
+            return
+        self.stop_editing()
+        super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e):
         if self._panning is not None:
@@ -494,11 +839,18 @@ class CanvasView(QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - int(d.x()))
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
             return
+        if self._selecting:
+            self._put_cursor(self.mapToScene(e.position().toPoint()), keep=True)
+            self._typed()
+            return
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MiddleButton:
             self._panning = None
             self.unsetCursor()
+            return
+        if self._selecting:
+            self._selecting = False
             return
         super().mouseReleaseEvent(e)

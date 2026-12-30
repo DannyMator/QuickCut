@@ -1,6 +1,8 @@
 """Properties of a sound: an audio track, or the sound of the selected video."""
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
@@ -121,7 +123,7 @@ class SoundPanel(QGroupBox):
         values = [(self.volume, item.volume), (self.slider, round(item.volume)),
                   (self.fade_in, item.fade_in), (self.fade_out, item.fade_out)]
         if track:
-            self.lbl_name.setText(f"<b>{item.name}</b>")
+            self.lbl_name.setText(f"<b>{html.escape(item.name)}</b>")
             self.lbl_src.setText(f"Source {item.src_frames / FPS:.2f}s")
             self.lbl_len.setText(f"{item.length / FPS:.2f}s ({item.length} frames)")
             values += [(self.start, item.start), (self.trim_in, item.trim_in),

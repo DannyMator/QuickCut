@@ -164,7 +164,7 @@ def test_import_defaults_and_preview(with_logo):
     # dimming leaves transparent pixels alone
     item = w.canvas.items_by_id[c.id]
     item.image = img
-    d = item._dimmed()
+    d = item._dimmed(item.image)
     assert d.pixelColor(150, 50).alpha() == 0
     assert abs(d.pixelColor(50, 50).red() - 127) <= 2
 

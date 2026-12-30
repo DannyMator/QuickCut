@@ -1,35 +1,45 @@
 """Properties of a text clip: the words and how they look."""
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QPlainTextEdit, QPushButton, QSpinBox, QToolButton,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFontComboBox, QFormLayout, QGroupBox,
+    QHBoxLayout, QPlainTextEdit, QSpinBox, QToolButton,
 )
 
 from .model import MAX_TEXT_SIZE, Clip
+from .text import utf16_len
+from .widgets import ColorButton
 
 
-class ColorButton(QPushButton):
-    picked = Signal()
+class WordsEdit(QPlainTextEdit):
+    """The words of a text. The canvas types in the same document.
+    Ctrl+Z and Ctrl+Y go to the window, whose undo covers the words, style and position."""
 
-    def __init__(self, tip: str):
+    def __init__(self):
         super().__init__()
-        self.setToolTip(tip)
-        self.setFixedWidth(44)
-        self.color = "#ffffff"
-        self.clicked.connect(self._pick)
+        self.setUndoRedoEnabled(False)
 
-    def set_color(self, color: str):
-        self.color = color
-        self.setStyleSheet(f"background:{color}; border:1px solid #777; min-height:18px")
+    def event(self, e):
+        if (e.type() == QEvent.ShortcutOverride and e.modifiers() & Qt.ControlModifier
+                and e.key() in (Qt.Key_Z, Qt.Key_Y)):
+            e.ignore()
+            return False
+        return super().event(e)
 
-    def _pick(self):
-        c = QColorDialog.getColor(QColor(self.color), self.window(), self.toolTip())
-        if c.isValid():
-            self.set_color(c.name())
-            self.picked.emit()
+    def change_to(self, text: str):
+        """Replace only what's different, so cursors stay where they are."""
+        old = self.toPlainText()
+        if old == text:
+            return
+        short = min(len(old), len(text))
+        a = next((i for i in range(short) if old[i] != text[i]), short)
+        b = next((i for i in range(short - a) if old[-1 - i] != text[-1 - i]), short - a)
+        cur = QTextCursor(self.document())
+        cur.setPosition(utf16_len(old[:a]))
+        cur.setPosition(utf16_len(old[:len(old) - b]), QTextCursor.KeepAnchor)
+        cur.insertText(text[a:len(text) - b])
 
 
 class TextPanel(QGroupBox):
@@ -40,22 +50,23 @@ class TextPanel(QGroupBox):
         super().__init__("Text", parent)
         self.clip: Clip | None = None
         f = QFormLayout(self)
-        self.words = QPlainTextEdit()
+        self.words = WordsEdit()
         self.words.setPlaceholderText("Type here. Enter starts a new line.")
         self.words.setTabChangesFocus(True)
         self.words.setFixedHeight(76)
         self.words.setAcceptDrops(False)       # the main window handles dropped files
-        self.words.textChanged.connect(self._apply)
+        self.words.textChanged.connect(
+            lambda: self._put(text=self.words.toPlainText()))
         f.addRow(self.words)
         self.font_box = QFontComboBox()
         self.font_box.setMinimumWidth(80)
-        self.font_box.currentFontChanged.connect(self._apply)
+        self.font_box.currentFontChanged.connect(lambda font: self._put(font=font.family()))
         f.addRow("Font", self.font_box)
         self.size = QSpinBox()
-        self.size.setRange(4, MAX_TEXT_SIZE)
+        self.size.setRange(1, MAX_TEXT_SIZE)
         self.size.setSuffix(" px")
         self.size.setKeyboardTracking(False)
-        self.size.valueChanged.connect(self._apply)
+        self.size.valueChanged.connect(lambda v: self._put(size=v))
         self.bold, self.italic = QToolButton(), QToolButton()
         self.color = ColorButton("Text colour")
         row = QHBoxLayout()
@@ -66,31 +77,35 @@ class TextPanel(QGroupBox):
             b.setToolTip(tip)
             b.setStyleSheet(css)
             b.setCheckable(True)
-            b.toggled.connect(self._apply)
             row.addWidget(b)
-        self.color.picked.connect(self._apply)
+        self.bold.toggled.connect(lambda on: self._put(bold=on))
+        self.italic.toggled.connect(lambda on: self._put(italic=on))
+        self.color.picked.connect(lambda: self._put(color=self.color.color))
         row.addWidget(self.color)
         f.addRow("Size", row)
         self.align = QComboBox()
         for value in ("left", "center", "right"):
             self.align.addItem(value.capitalize(), value)
         self.align.setToolTip("How lines line up, and which side stays put while you type")
-        self.align.currentIndexChanged.connect(self._apply)
+        self.align.currentIndexChanged.connect(
+            lambda _: self._put(align=self.align.currentData()))
         f.addRow("Align", self.align)
-        self.outline = QSpinBox()
-        self.outline.setRange(0, 100)
+        self.outline = QDoubleSpinBox()
+        self.outline.setDecimals(1)
+        self.outline.setRange(0, 999)
         self.outline.setSuffix(" px")
         self.outline.setSpecialValueText("None")
         self.outline.setKeyboardTracking(False)
-        self.outline.valueChanged.connect(self._apply)
+        self.outline.valueChanged.connect(lambda v: self._put(outline=v))
         self.outline_color = ColorButton("Outline colour")
-        self.outline_color.picked.connect(self._apply)
+        self.outline_color.picked.connect(
+            lambda: self._put(outline_color=self.outline_color.color))
         row = QHBoxLayout()
         row.addWidget(self.outline, 1)
         row.addWidget(self.outline_color)
         f.addRow("Outline", row)
         self.shadow = QCheckBox("Shadow")
-        self.shadow.toggled.connect(self._apply)
+        self.shadow.toggled.connect(lambda on: self._put(shadow=on))
         f.addRow("", self.shadow)
         self.hide()
 
@@ -101,11 +116,10 @@ class TextPanel(QGroupBox):
         self.setVisible(s is not None)
         if s is None:
             return
-        if self.words.toPlainText() != s.text:     # or the cursor would jump while typing
-            self.words.setPlainText(s.text)
+        self.words.change_to(s.text)
         if self.font_box.currentFont().family() != s.font:
             self.font_box.setCurrentFont(QFont(s.font))
-        self.size.setValue(s.size)
+        self.size.setValue(round(s.size))
         self.bold.setChecked(s.bold)
         self.italic.setChecked(s.italic)
         self.color.set_color(s.color)
@@ -115,19 +129,10 @@ class TextPanel(QGroupBox):
         self.shadow.setChecked(s.shadow)
         self.clip = clip
 
-    def _apply(self, *_):
+    def _put(self, **changes):
+        """Change just what was edited: fields show rounded sizes, and a missing font as another."""
         if self.clip is None:
             return
-        s = self.clip.text
-        s.text = self.words.toPlainText()
-        if self.sender() is self.font_box:     # a font missing on this PC isn't replaced
-            s.font = self.font_box.currentFont().family()
-        s.size, s.outline = self.size.value(), self.outline.value()
-        s.bold, s.italic = self.bold.isChecked(), self.italic.isChecked()
-        s.color, s.outline_color = self.color.color, self.outline_color.color
-        s.align, s.shadow = self.align.currentData(), self.shadow.isChecked()
+        for name, value in changes.items():
+            setattr(self.clip.text, name, value)
         self.edited.emit()
-
-    def start_typing(self):
-        self.words.setFocus()
-        self.words.selectAll()

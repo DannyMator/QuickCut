@@ -211,6 +211,6 @@ def test_toolbar_is_gone_and_export_button_is_last(three, monkeypatch):
     b = three.btn_export
     assert b.geometry().right() >= three.tscroll.geometry().right() - 1
     shown = [a.text() for m in three.menuBar().actions() for a in m.menu().actions()]
-    for name in ("New", "Open…", "Save", "Save As…", "Undo", "Redo", "Add Clips…", "Duplicate",
+    for name in ("New", "Open…", "Save", "Save As…", "Undo", "Redo", "Import…", "Duplicate",
                  "Fit View", "Export MP4…"):
         assert name in shown

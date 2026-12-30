@@ -5,7 +5,7 @@ import copy
 import html
 import os
 import subprocess
-import uuid
+import tempfile
 
 from PySide6 import __version__ as PYSIDE_VERSION
 from PySide6.QtCore import QElapsedTimer, QProcess, Qt, QTimer, QUrl
@@ -28,13 +28,13 @@ from .media import (
 )
 from .model import (
     AFTER_MODES, BEFORE_MODES, FPS, STILL_FRAMES, MAX_TEXT_SIZE, STILL_MODES, TRANSITIONS,
-    AudioClip, Clip, Project, TextStyle, fmt_time, is_audio, is_image,
+    AudioClip, Clip, Project, TextStyle, fmt_time, is_audio, is_image, new_id,
 )
 from .sound_panel import SoundPanel
-from .text import TextImages, fit_clip
+from .text import absorb_scale, fit_clip
 from .text_panel import TextPanel
 from .timeline import Timeline
-from .widgets import ShortcutsDialog, TimeSpin, UpdateBar
+from .widgets import ColorButton, NameEditor, ShortcutsDialog, TimeSpin, UpdateBar
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 MAX_RECENT = 10
@@ -83,7 +83,6 @@ class MainWindow(QMainWindow):
         self.clock = QElapsedTimer()
         self.play_from = 0.0
 
-        self.texts = TextImages()
         self.waves = audio.WaveManager()
         self.player = audio.MixPlayer(self.play_pos, self)
         self.player.failed.connect(self.on_sound_failed)
@@ -127,12 +126,13 @@ class MainWindow(QMainWindow):
         lv.setContentsMargins(6, 6, 0, 6)
         lv.addWidget(QLabel("<b>Clips</b>"))
         self.clip_list = QListWidget()
+        self.clip_list.setEditTriggers(QListWidget.NoEditTriggers)     # F2 starts it
+        self.clip_list.setItemDelegate(NameEditor(self))
         self.clip_list.currentItemChanged.connect(self.on_list_selection)
         lv.addWidget(self.clip_list, 1)
         row = QHBoxLayout()
-        for text, tip, fn in (("+ Add", "Add clips (Ctrl+I)", self.add_clips),
-                              ("+ Text", "Add text at the playhead (Ctrl+T)", self.add_text),
-                              ("Remove", "Remove selected (Del)", self.remove_clip)):
+        for text, tip, fn in (("Import", "Import clips (Ctrl+I)", self.add_clips),
+                              ("Add Text", "Add text at the playhead (Ctrl+T)", self.add_text)):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(fn)
@@ -162,6 +162,9 @@ class MainWindow(QMainWindow):
         self.comp_h.valueChanged.connect(self.on_comp_size)
         cf.addRow("Width", self.comp_w)
         cf.addRow("Height", self.comp_h)
+        self.background = ColorButton("Background colour")
+        self.background.picked.connect(self.on_background)
+        cf.addRow("Background", self.background)
         self.comp_in, self.comp_out = TimeSpin(), TimeSpin()
         self.comp_in.valueChanged.connect(self.on_comp_range)
         self.comp_out.valueChanged.connect(self.on_comp_range)
@@ -176,6 +179,7 @@ class MainWindow(QMainWindow):
 
         self.text_box = TextPanel()
         self.text_box.edited.connect(self.on_text_edited)
+        self.canvas.text_panel = self.text_box
         pv.addWidget(self.text_box)
         self.clip_box = QGroupBox("Clip")
         self.clip_form = f = QFormLayout(self.clip_box)
@@ -255,11 +259,12 @@ class MainWindow(QMainWindow):
             for value, text in TRANSITIONS.items():
                 cmb.addItem(text, value)
             cmb.setToolTip(
-                "How the clip appears or disappears:\nDip to black: from or to black.\n"
-                "Blend: from or to whatever is below it. Overlap two clips to blend one into "
-                "the other.\nBlur blend: the same, going out of focus.")
+                "How the clip appears or disappears:\n"
+                "Blend: from or to whatever is below it, or the background. Overlap two clips to "
+                "blend one into the other.\nBlur blend: the same, going out of focus.")
             length.setMinimum(1)
-            length.setToolTip("How long the transition takes")
+            length.setToolTip("How long the transition takes. You can also drag its line on the "
+                              "timeline.")
             cmb.currentIndexChanged.connect(self.on_transition)
             length.valueChanged.connect(self.on_transition)
             row = QHBoxLayout()
@@ -267,10 +272,11 @@ class MainWindow(QMainWindow):
             row.addWidget(length)
             f.addRow(label, row)
         trow = QHBoxLayout()
-        for text, tip, fn in (("Start at playhead", "Move clip start to the playhead",
+        for text, tip, fn in (("To playhead", "Move clip start to the playhead",
                                lambda: self.timing_preset("start")),
                               ("Cut in", "Trim in at playhead", lambda: self.timing_preset("in")),
-                              ("Cut out", "Trim out at playhead", lambda: self.timing_preset("out"))):
+                              ("Cut out", "Trim out at playhead", lambda: self.timing_preset("out")),
+                              ("Split", "Split at playhead (S)", self.split_clip)):
             b = QToolButton()
             b.setText(text)
             b.setToolTip(tip)
@@ -281,7 +287,7 @@ class MainWindow(QMainWindow):
         self.sound_box = SoundPanel()
         self.sound_box.edited.connect(self.on_sound_edited)
         self.sound_box.timing.connect(self.timing_preset)
-        self.sound_box.split.connect(self.split_audio)
+        self.sound_box.split.connect(self.split_clip)
         self.sound_box.normalize.connect(self.normalize_sound)
         self.sound_box.detach.connect(self.detach_sound)
         pv.addWidget(self.sound_box)
@@ -398,11 +404,13 @@ class MainWindow(QMainWindow):
         a_undo = act("Undo", "Ctrl+Z", self.undo)
         a_redo = act("Redo", "Ctrl+Y", self.redo)
         act("Redo", "Ctrl+Shift+Z", self.redo)
-        a_add = act("Add Clips…", "Ctrl+I", self.add_clips)
-        a_add_audio = act("Add Audio…", "Ctrl+Shift+I", self.add_audio)
+        a_add = act("Import…", "Ctrl+I", self.add_clips)
+        a_add_audio = act("Import Audio…", "Ctrl+Shift+I", self.add_audio)
         a_add_text = act("Add Text", "Ctrl+T", self.add_text)
         a_dup = act("Duplicate", "Ctrl+D", self.duplicate_clip)
-        a_split = act("Split Audio at Playhead", "S", self.split_audio)
+        a_split = act("Split at Playhead", "S", self.split_clip)
+        a_rename = act("Rename", "F2", self.rename_clip)
+        a_remove = act("Remove Clip", "Delete", self.remove_clip)
         a_fit = act("Fit View", "F", self.fit_view)
         a_export = act("Export MP4…", "Ctrl+E", self.export)
 
@@ -413,6 +421,8 @@ class MainWindow(QMainWindow):
         self.recent_menu = m.addMenu("Open &Recent")
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
         m.addSeparator()
+        m.addActions([a_add, a_add_audio, a_add_text])
+        m.addSeparator()
         m.addActions([a_save, a_save_as])
         m.addSeparator()
         m.addAction(a_export)
@@ -421,8 +431,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         m.addActions([a_undo, a_redo])
         m.addSeparator()
-        m.addActions([a_add, a_add_audio, a_add_text, a_dup, a_split])
-        m.addAction("Remove Clip", self.remove_clip)
+        m.addActions([a_dup, a_split, a_rename, a_remove])
         m = mb.addMenu("&View")
         m.addAction(a_fit)
         m = mb.addMenu("&Tools")
@@ -445,7 +454,7 @@ class MainWindow(QMainWindow):
         for key, fn in (("Space", self.toggle_play), ("Left", lambda: self.step(-1)),
                         ("Right", lambda: self.step(1)), ("Shift+Left", lambda: self.step(-10)),
                         ("Shift+Right", lambda: self.step(10)), ("Home", self.go_start),
-                        ("Delete", self.remove_clip), ("I", self.set_in_here),
+                        ("I", self.set_in_here),
                         ("O", self.set_out_here), ("M", self.btn_mute.toggle)):
             QShortcut(QKeySequence(key), self, fn)
 
@@ -455,7 +464,7 @@ class MainWindow(QMainWindow):
     def set_project(self, project: Project, path: str | None):
         self.stop()
         self.find_sound(project)
-        self.draw_texts(project)
+        self.fit_texts(project)
         self.project = project
         self.project_path = path
         self.canvas.set_project(project)
@@ -471,18 +480,17 @@ class MainWindow(QMainWindow):
         self.timeline.fit()
         QTimer.singleShot(0, self.canvas.fit)
 
-    def draw_texts(self, project: Project):
-        """Make sure every text clip has its image, in the size it has on this PC."""
+    @staticmethod
+    def fit_texts(project: Project):
+        """Give every text clip the size its text has on this PC."""
         for c in project.clips:
             if c.text:
-                c.path, info = self.texts.get(c.text)
-                self.proxies.add(c.path, info)
-                fit_clip(c, info.w, info.h)
+                fit_clip(c)
 
     def request_previews(self):
-        self.draw_texts(self.project)
         for c in self.project.clips:
-            self.proxies.request(c.path)
+            if not c.text:
+                self.proxies.request(c.path)
         for c in self.project.audio:
             self.waves.request(c.path)
 
@@ -536,7 +544,7 @@ class MainWindow(QMainWindow):
 
     def commit(self):
         self.commit_timer.stop()
-        self.redraw_scaled_texts()
+        self.absorb_text_scales()
         s = self.project.dumps()
         if self.history and self.history[self.hist_i] == s:
             return
@@ -550,7 +558,6 @@ class MainWindow(QMainWindow):
     def _restore(self, s: str):
         sel = self.selected_id()
         self.project = Project.loads(s)
-        self.draw_texts(self.project)
         self.apply_proxy_counts()
         self.refresh_all(sel)
 
@@ -630,16 +637,38 @@ class MainWindow(QMainWindow):
         self._loading = True
         self.clip_list.clear()
         for c in self.project.clips_by_added():
-            it = QListWidgetItem(f"T  {c.name}" if c.text else c.name)
-            it.setData(Qt.UserRole, c.id)
-            it.setToolTip(c.text.text if c.text else c.path)
-            self.clip_list.addItem(it)
+            self._list_item(c)
         for c in self.project.audio:
-            it = QListWidgetItem(f"♪ {c.name}")
-            it.setData(Qt.UserRole, c.id)
-            it.setToolTip(c.path)
-            self.clip_list.addItem(it)
+            self._list_item(c)
         self._loading = False
+
+    def _list_item(self, c: Clip | AudioClip):
+        it = QListWidgetItem()
+        it.setFlags(it.flags() | Qt.ItemIsEditable)
+        it.setData(Qt.UserRole, c.id)
+        self.clip_list.addItem(it)
+        self._name_item(it, c)
+
+    @staticmethod
+    def _name_item(it: QListWidgetItem, c: Clip | AudioClip):
+        text = getattr(c, "text", None)
+        it.setText(("♪ " if isinstance(c, AudioClip) else "T  " if text else "") + c.name)
+        it.setToolTip(text.text if text else c.path)
+
+    def rename_clip(self):
+        """Type a new name for the selected clip, in the list."""
+        self.canvas.stop_editing()
+        it = self.clip_list.currentItem()
+        if it:
+            self.clip_list.editItem(it)
+
+    def set_clip_name(self, it: QListWidgetItem, name: str):
+        c = self.project.find(it.data(Qt.UserRole))
+        if not c or name == c.name:
+            return
+        c.rename(name)
+        self._name_item(it, c)
+        self.edited(True)
 
     def on_list_selection(self, cur, _prev):
         if self._loading or cur is None:
@@ -686,16 +715,16 @@ class MainWindow(QMainWindow):
 
     def add_clips(self):
         start_dir = paths.last_dir(self.settings, "clip_dir", "clips")
-        files, _ = QFileDialog.getOpenFileNames(self, "Add clips", start_dir, MEDIA_FILTER)
+        files, _ = QFileDialog.getOpenFileNames(self, "Import", start_dir, MEDIA_FILTER)
         if not files:
             return
         self.settings.setValue("clip_dir", os.path.dirname(files[0]))
         self.import_files(files)
 
     def add_audio(self):
-        """Add audio files, or just the sound of videos, as audio tracks."""
+        """Import audio files, or just the sound of videos, as audio tracks."""
         start_dir = paths.last_dir(self.settings, "audio_dir", "audio")
-        files, _ = QFileDialog.getOpenFileNames(self, "Add audio", start_dir, AUDIO_FILTER)
+        files, _ = QFileDialog.getOpenFileNames(self, "Import audio", start_dir, AUDIO_FILTER)
         if not files:
             return
         self.settings.setValue("audio_dir", os.path.dirname(files[0]))
@@ -713,7 +742,7 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         if problems:
             more = len(problems) - 12
-            QMessageBox.warning(self, "Some files weren't added", "\n\n".join(
+            QMessageBox.warning(self, "Some files weren't imported", "\n\n".join(
                 problems[:12] + ([f"…and {more} more"] if more > 0 else [])))
 
     def _add_files(self, files: list[str], start: int, problems: list[str], sound_only: bool):
@@ -845,7 +874,8 @@ class MainWindow(QMainWindow):
         if not c:
             return
         d = copy.deepcopy(c)
-        d.id = uuid.uuid4().hex[:8]
+        d.id = new_id()
+        self.project.number_copy(d)
         if isinstance(c, AudioClip):
             self.project.audio.insert(self.project.audio.index(c) + 1, d)
         else:
@@ -854,6 +884,14 @@ class MainWindow(QMainWindow):
             self.project.add_clip(d, self.project.clips.index(c) + 1)
         self.refresh_all(d.id)
         self.edited(True)
+
+    def split_clip(self):
+        """Cut the selected clip or audio track in two at the playhead."""
+        c = self.selected()
+        d = self.project.split_clip(c, self.t) if c else None
+        if d:
+            self.refresh_all(d.id)
+            self.edited(True)
 
     # =====================================================================
     # Text
@@ -866,49 +904,34 @@ class MainWindow(QMainWindow):
                  trim_out=STILL_FRAMES, start=self.t, has_audio=False,
                  text=TextStyle(size=min(MAX_TEXT_SIZE, max(12, round(p.height * 0.09)))))
         p.add_clip(c)
-        self.draw_texts(p)
+        fit_clip(c)
         p.refresh_auto()
         if was_empty:
             self.timeline.fit()
         self.refresh_all(c.id)
         self.commit()
-        self.text_box.start_typing()
+        self.canvas.start_editing(c.id)
 
     def on_text_edited(self):
         c = self.selected_clip()
         if not c or not c.text:
             return
-        self.draw_texts(self.project)
+        fit_clip(c)
         self.canvas.items_by_id[c.id].sync()
         for i in range(self.clip_list.count()):
             it = self.clip_list.item(i)
             if it.data(Qt.UserRole) == c.id:
-                it.setText(f"T  {c.name}")
-                it.setToolTip(c.text.text)
+                self._name_item(it, c)
         self.edited(False)
         self.commit_later()
 
-    def redraw_scaled_texts(self):
-        """After resizing a text, draw it again at that font size, so it's sharp."""
-        for c in self.project.clips:
-            masked = c.crop_l or c.crop_t or c.crop_r or c.crop_b
-            if not c.text or masked or abs(c.h / c.src_h - 1) < 0.01:
-                continue
-            size = min(MAX_TEXT_SIZE, max(4, round(c.text.size * c.h / c.src_h)))
-            if size == c.text.size:
-                continue
-            stretch = (c.w / c.src_w) / (c.h / c.src_h)
-            c.text.outline = round(c.text.outline * size / c.text.size)
-            c.text.size = size
-            c.path, info = self.texts.get(c.text)
-            self.proxies.add(c.path, info)
-            c.src_w, c.src_h = info.w, info.h
-            c.w = round(info.w * (1 if abs(stretch - 1) < 0.03 else stretch))
-            c.h = info.h
-            item = self.canvas.items_by_id.get(c.id)
-            if item:
-                item.sync()
-                self.canvas.show_frame(self.t)
+    def absorb_text_scales(self):
+        """After resizing a text, give it that font size, so the Text panel shows it."""
+        changed = [c for c in self.project.clips if c.text and absorb_scale(c)]
+        for c in changed:
+            if c.id in self.canvas.items_by_id:
+                self.canvas.items_by_id[c.id].sync()
+        if changed:
             self.load_clip_props()
 
     # =====================================================================
@@ -917,20 +940,6 @@ class MainWindow(QMainWindow):
     def on_sound_edited(self):
         self.edited(False)
         self.commit_later()
-
-    def split_audio(self):
-        """Cut the selected audio track in two at the playhead."""
-        c = self.selected()
-        if not isinstance(c, AudioClip) or not c.start < self.t < c.end():
-            return
-        d = copy.deepcopy(c)
-        d.id = uuid.uuid4().hex[:8]
-        cut = c.trim_in + self.t - c.start
-        c.trim_out, c.fade_out, c.loop = cut, 0, False
-        d.trim_in, d.fade_in, d.start = cut, 0, self.t
-        self.project.audio.insert(self.project.audio.index(c) + 1, d)
-        self.refresh_all(d.id)
-        self.edited(True)
 
     def normalize_sound(self):
         c = self.selected()
@@ -958,7 +967,8 @@ class MainWindow(QMainWindow):
             return
         a = AudioClip(path=c.path, src_frames=c.src_frames, trim_in=c.trim_in,
                       trim_out=c.trim_out, start=c.start, loop=c.loops, volume=c.volume,
-                      fade_in=c.fade_in, fade_out=c.fade_out)
+                      fade_in=c.fade_in, fade_out=c.fade_out, label=c.label,
+                      number=c.number)
         c.muted = True
         self.project.audio.append(a)
         self.waves.request(a.path)
@@ -990,6 +1000,7 @@ class MainWindow(QMainWindow):
         idx = next((i for i, (_, w, h) in enumerate(PRESETS) if (w, h) == (p.width, p.height)),
                    len(PRESETS) - 1)
         self.preset.setCurrentIndex(idx)
+        self.background.set_color(p.background)
         self._set(self.comp_in, p.comp_in)
         self._set(self.comp_out, p.comp_out)
         self.comp_auto.blockSignals(True)
@@ -1056,7 +1067,9 @@ class MainWindow(QMainWindow):
                 nh = round(nw / aspect)
             elif nh != round(c.h):
                 nw = round(nh * aspect)
-        c.x, c.y, c.w, c.h = self.sx.value(), self.sy.value(), max(2, nw), max(2, nh)
+        c.x, c.y = self.sx.value(), self.sy.value()
+        if (nw, nh) != (round(c.w), round(c.h)):       # texts have fractions; don't lose them
+            c.w, c.h = max(2, nw), max(2, nh)
         self.canvas.items_by_id[c.id].sync()
         self.edited(False)
         self.commit_later()
@@ -1078,7 +1091,9 @@ class MainWindow(QMainWindow):
         c = self.selected_clip()
         if not c:
             return
-        self.set_crop(c, self.cl.value(), self.ct.value(), self.cr.value(), self.cb.value())
+        # texts have fractions; only take the side that was edited
+        self.set_crop(c, *(s.value() if s.value() != round(v) else v for s, v in (
+            (self.cl, c.crop_l), (self.ct, c.crop_t), (self.cr, c.crop_r), (self.cb, c.crop_b))))
         self.canvas.items_by_id[c.id].sync()
         self.edited(False)
         self.commit_later()
@@ -1154,6 +1169,10 @@ class MainWindow(QMainWindow):
         self.canvas.update_scene_rect()
         self.edited(False)
         self.commit_later()
+
+    def on_background(self):
+        self.project.background = self.background.color
+        self.edited(True)
 
     def on_comp_range(self):
         p = self.project
@@ -1568,7 +1587,6 @@ class MainWindow(QMainWindow):
         self.proxies.stop()
         self.waves.stop()
         self.player.close()
-        self.texts.close()
         if self.install_on_close:
             self.install_on_close = False
             self.install_update()
@@ -1592,7 +1610,14 @@ class MainWindow(QMainWindow):
             out += ".mp4"
         self.settings.setValue("export_dir", os.path.dirname(out))
 
-        args, script, total = exporter.build_command(p, out)
+        work = tempfile.TemporaryDirectory(prefix="quickcut-export-", ignore_cleanup_errors=True)
+        try:
+            args, _, total = exporter.build_command(p, out, work_dir=work.name)
+        except OSError as e:
+            work.cleanup()
+            log.exception("Export to %s failed", out)
+            QMessageBox.critical(self, "Export failed", str(e))
+            return
         proc = QProcess(self)
         dlg = QProgressDialog("Rendering…", "Cancel", 0, total, self)
         dlg.setWindowTitle("Export")
@@ -1619,10 +1644,7 @@ class MainWindow(QMainWindow):
 
         def on_done(code, _status):
             dlg.reset()
-            try:
-                os.remove(script)
-            except OSError:
-                pass
+            work.cleanup()
             if state["cancelled"]:
                 try:
                     os.remove(out)

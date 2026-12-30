@@ -1,6 +1,7 @@
 """Project data model. All times are integer frames at the project fps (30)."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import uuid
@@ -8,11 +9,16 @@ from dataclasses import dataclass, field, asdict
 
 FPS = 30
 STILL_FRAMES = FPS * 5     # length of a newly added image
-MAX_TEXT_SIZE = 1000       # pixels
+MAX_TEXT_SIZE = 9999       # pixels; as far as the Text panel goes
+MAX_NAME = 40              # characters in the name of a text, and in names people type
 MIN_DB, MAX_DB = -60.0, 24.0       # volume range; the bottom of it is silence
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma",
               ".aif", ".aiff")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
 
 
 def is_image(path: str) -> bool:
@@ -29,7 +35,47 @@ class Timed:
 
     @property
     def name(self) -> str:
+        """What it's called in the app: the name it was given, or its own. Copies are numbered:
+        clip.mp4, clip_002.mp4."""
+        name = self.label or self.own_name
+        if self.number < 2:
+            return name
+        # a name people typed may end in anything, so only the file's own extension counts
+        ext = os.path.splitext(self.path)[1]
+        stem, ext = ((name[:-len(ext)], ext) if ext and name.lower().endswith(ext.lower())
+                     else (name, ""))
+        end = f"_{self.number:03d}{ext}"
+        if self.label or not self.path:
+            stem = stem[:MAX_NAME - len(end)].rstrip(" …")
+        return stem + end
+
+    @property
+    def own_name(self) -> str:
         return os.path.basename(self.path)
+
+    def rename(self, name: str):
+        """Change the name shown in the app, never the file. Its own name, or none at all,
+        undoes that."""
+        name = " ".join(name.split())
+        self.label = "" if name == self.own_name else name[:MAX_NAME].rstrip()
+        self.number = 1
+
+    def split(self, t: int) -> "Timed | None":
+        """Cut it in two at composition frame t. This keeps the part before; the part after is
+        returned. None if t isn't inside the first pass. A loop goes on with just that part."""
+        if not self.start < t < self.end():
+            return None
+        d = copy.deepcopy(self)
+        d.id = new_id()
+        n, rest = t - self.start, self.end() - t
+        d.start = t
+        d.set_trim(self.trim_in + n, self.trim_out)
+        self.set_trim(self.trim_in, self.trim_in + n)
+        self.fade_in, self.fade_out = min(self.fade_in, n), 0
+        d.fade_in = 0
+        if not self.loops:
+            d.fade_out = min(d.fade_out, rest)
+        return d
 
     @property
     def is_cut(self) -> bool:
@@ -89,27 +135,27 @@ class TextStyle:
     """What a text clip says and how it looks. Sizes are canvas pixels."""
     text: str = "Text"
     font: str = "Arial"
-    size: int = 96
+    size: float = 96           # whole until the text is resized on the canvas
     bold: bool = False
     italic: bool = False
     color: str = "#ffffff"
     align: str = "center"      # left, center or right
-    outline: int = 0
+    outline: float = 0
     outline_color: str = "#000000"
     shadow: bool = False
 
 
 @dataclass
 class Clip(Timed):
-    path: str                  # text clips: the drawn image, only valid in this session
-    src_w: int
+    path: str                  # text clips: empty
+    src_w: int                 # text clips: the size of the text, with fractions
     src_h: int
     src_frames: int            # length of the source in project frames (images: 1, unused)
     x: float = 0.0             # canvas position of the cropped region (top-left)
     y: float = 0.0
     w: float = 0.0             # displayed size of the cropped region on canvas
     h: float = 0.0
-    crop_l: int = 0            # crop in source pixels
+    crop_l: int = 0            # crop in source pixels (text clips: with fractions)
     crop_t: int = 0
     crop_r: int = 0
     crop_b: int = 0
@@ -129,7 +175,9 @@ class Clip(Timed):
     trans_out: str = "none"    # how it disappears
     trans_out_len: int = FPS // 2
     text: TextStyle | None = None   # set for text clips
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    label: str = ""            # the name it was given, if any
+    number: int = 1            # from 2 on: a copy, with the number in its name
+    id: str = field(default_factory=new_id)
 
     @property
     def is_still(self) -> bool:
@@ -137,10 +185,23 @@ class Clip(Timed):
         return self.text is not None or is_image(self.path)
 
     @property
-    def name(self) -> str:
+    def own_name(self) -> str:
         if self.text:
-            return " ".join(self.text.text.split()) or "Text"
+            name = " ".join(self.text.text[:200].split()) or "Text"
+            return name if len(name) <= MAX_NAME else name[:MAX_NAME - 1].rstrip() + "…"
         return os.path.basename(self.path)
+
+    def split(self, t: int) -> "Clip | None":
+        d = super().split(t)
+        if d:
+            # what happens at the cut goes; what's left has to fit in its part
+            self.after = d.before = "hidden"
+            self.trans_out = d.trans_in = "none"
+            if self.before == "hidden":
+                self.trans_in_len = max(1, min(self.trans_in_len, self.length - 1))
+            if d.after == "hidden":
+                d.trans_out_len = max(1, min(d.trans_out_len, d.length - 1))
+        return d
 
     @property
     def crop_w(self) -> int:
@@ -206,6 +267,10 @@ class Clip(Timed):
         d.setdefault("after", "loop" if loop else outside)
         # up to 0.6.0: exports were silent, so older projects stay silent until unmuted
         d.setdefault("muted", "has_audio" not in d)
+        # up to 0.7.0: there was a dip to black
+        for k in ("trans_in", "trans_out"):
+            if d.get(k) == "dip":
+                d[k] = "blend"
         if d.get("text"):
             d["text"] = TextStyle(**{k: v for k, v in d["text"].items()
                                      if k in TextStyle.__dataclass_fields__})
@@ -225,11 +290,19 @@ class AudioClip(Timed):
     volume: float = 0.0        # dB
     fade_in: int = 0           # frames
     fade_out: int = 0
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    label: str = ""            # the name it was given, if any
+    number: int = 1            # from 2 on: a copy, with the number in its name
+    id: str = field(default_factory=new_id)
 
     @property
     def loops(self) -> bool:
         return self.loop
+
+    def split(self, t: int) -> "AudioClip | None":
+        d = super().split(t)
+        if d:
+            self.loop = False
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "AudioClip":
@@ -256,7 +329,6 @@ STILL_MODES = {            # images, both before and after
 HOLD_MODES = ("hold", "hold_dim")
 TRANSITIONS = {
     "none": "None",
-    "dip": "Dip to black",
     "blend": "Blend",
     "blur": "Blur blend",
 }
@@ -268,6 +340,7 @@ DIM_FACTOR = 0.5   # "dimmed" = 50% black over the frame
 class Project:
     width: int = 1920
     height: int = 1080
+    background: str = "#000000"    # shows where no clip is
     comp_in: int = 0
     comp_out: int = FPS * 10   # exclusive
     comp_auto: bool = True     # comp_out follows the longest clip
@@ -287,6 +360,28 @@ class Project:
         """Add a clip on top, or at a layer index."""
         self.clips.insert(len(self.clips) if index is None else index, c)
         self._sync_added()
+
+    def number_copy(self, d: Clip | AudioClip):
+        """Give a copy that's about to be added the next free number in its name."""
+        same = [c.number for c in self.tracks()
+                if (c.label or c.own_name) == (d.label or d.own_name)]
+        taken = {c.name.lower() for c in self.tracks()}
+        d.number = max([1, *same]) + 1
+        while d.name.lower() in taken:
+            d.number += 1
+
+    def split_clip(self, c: Clip | AudioClip, t: int) -> Clip | AudioClip | None:
+        """Cut a clip or audio track in two at frame t and return the new, second part."""
+        d = c.split(t)
+        if d:
+            self.number_copy(d)
+        if d and isinstance(c, AudioClip):
+            self.audio.insert(self.audio.index(c) + 1, d)
+        elif d:
+            self.add_clip(d, self.clips.index(c) + 1)
+            self.added.remove(d.id)
+            self.added.insert(self.added.index(c.id) + 1, d.id)
+        return d
 
     def remove_clip(self, c: Clip | AudioClip):
         (self.audio if isinstance(c, AudioClip) else self.clips).remove(c)
@@ -320,8 +415,7 @@ class Project:
         if base_dir:
             for c in d["clips"] + d["audio"]:
                 if c.get("text"):
-                    c["path"] = ""       # drawn again when opened
-                    continue
+                    continue             # it has no file
                 try:
                     c["rel_path"] = os.path.relpath(c["path"], base_dir)
                 except ValueError:  # different drive

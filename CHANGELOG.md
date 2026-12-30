@@ -5,6 +5,8 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
 ### Added
 - **Audio tracks.** Add MP3, WAV, M4A, AAC, FLAC, Ogg, Opus, WMA or AIFF files like any other clip, or use **Edit ▸ Add Audio…** (Ctrl+Shift+I) to take just the sound of a video. Audio tracks sit below the clips and show their waveform. Move, trim, loop, duplicate, split (S) and turn them off on the timeline.
 - **Volume, fades and Normalize** for every audio track. Drag the dots on a track, or type a time, to fade in and out. A fade out ends with the composition if that comes first, so long music doesn't stop abruptly.

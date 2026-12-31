@@ -43,6 +43,13 @@ def test_section_missing():
         release.section(LOG, "9.9.9")
 
 
+def test_earlier_versions_newest_first():
+    log = "## [Unreleased]\n\n- x\n\n" + "".join(
+        f"## [{v}] - 2026-01-01\n\n- in {v}\n\n" for v in ("0.10.0", "0.9.1", "0.9.0"))
+    assert release.earlier(log, "0.10.0") == [("0.9.1", "- in 0.9.1"), ("0.9.0", "- in 0.9.0")]
+    assert release.earlier(log, "0.9.0") == []
+
+
 def test_current_version_and_check(capsys):
     assert release.current_version('x = 1\n__version__ = "1.4.2"\n') == "1.4.2"
     from quickcut import __version__

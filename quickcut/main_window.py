@@ -35,7 +35,9 @@ from .sound_panel import SoundPanel
 from .text import absorb_scale, fit_clip
 from .text_panel import TextPanel
 from .timeline import Timeline
-from .widgets import ClipList, ColorButton, NameEditor, ShortcutsDialog, TimeSpin, UpdateBar
+from .widgets import (
+    ClipList, ColorButton, NameEditor, NotesDialog, ShortcutsDialog, TimeSpin, UpdateBar,
+)
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 MAX_RECENT = 10
@@ -1608,19 +1610,14 @@ class MainWindow(QMainWindow):
         up = self.available_update
         if not up:
             return
-        if not up.notes.strip():
+        notes = up.notes_since(__version__)
+        if not notes:
             QDesktopServices.openUrl(QUrl(up.notes_url or updates.DOWNLOADS_PAGE))
             return
-        box = QMessageBox(self)
-        box.setWindowTitle(f"What's New in {paths.APP_NAME} {up.version}")
-        box.setTextFormat(Qt.MarkdownText)
-        box.setText(up.notes)
-        dl = None
-        if self.update_bar.btn_download.isVisible():      # not downloaded yet
-            dl = box.addButton(self.update_bar.btn_download.text(), QMessageBox.AcceptRole)
-        box.addButton(QMessageBox.Close)
-        box.exec()
-        if dl and box.clickedButton() is dl:
+        b = self.update_bar.btn_download                  # hidden once it's downloaded
+        dlg = NotesDialog(f"What's New in {paths.APP_NAME} {up.version}", notes,
+                          b.text() if b.isVisible() else "", self)
+        if dlg.exec():
             self.download_update()
 
     def skip_update(self):

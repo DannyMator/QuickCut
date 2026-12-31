@@ -5,6 +5,9 @@ All notable changes to QuickCut are listed here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+- **What's New** only showed the notes of the latest version. It now lists every version since yours, and scrolls when there's a lot to read.
+
 ## [0.8.1] - 2026-12-30
 
 ### Changed

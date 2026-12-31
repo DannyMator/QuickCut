@@ -7,7 +7,8 @@ manifest URL never changes.
 
 latest.json:
     {"version": "0.3.0", "url": "<installer download>", "notes_url": "<release page>",
-     "notes": "<markdown>", "sha256": "<installer hash>", "published": "2026-12-23"}
+     "notes": "<markdown>", "sha256": "<installer hash>", "published": "2026-12-23",
+     "earlier": [{"version": "0.2.0", "notes": "<markdown>"}, ...]}      (newest first)
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import re
 import ssl
 import threading
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
 
@@ -54,6 +55,17 @@ class Update:
     notes_url: str = ""
     notes: str = ""
     sha256: str = ""
+    earlier: list[tuple[str, str]] = field(default_factory=list)   # (version, notes)
+
+    def notes_since(self, current: str = __version__) -> str:
+        """What's new since `current`: the notes of every later version, newest first."""
+        missed = [(v, n) for v, n in self.earlier
+                  if is_newer(v, current) and is_newer(self.version, v)]
+        if not missed:
+            return self.notes.strip()
+        missed.sort(key=lambda vn: parse_version(vn[0]), reverse=True)
+        return "\n\n".join(f"## {v}\n\n{n.strip()}"
+                           for v, n in [(self.version, self.notes), *missed] if n.strip())
 
 
 def parse_manifest(data: bytes | str) -> Update:
@@ -68,7 +80,10 @@ def parse_manifest(data: bytes | str) -> Update:
         raise ValueError(f"update manifest has a bad version: {version!r}")
     if not url.startswith(("https://", "http://", "file:")):
         raise ValueError(f"update manifest has a bad url: {url!r}")
-    return Update(version=version, url=url, notes_url=str(d.get("notes_url", "")),
+    earlier = d.get("earlier")
+    earlier = [(str(e.get("version", "")), str(e.get("notes", "")))
+               for e in (earlier if isinstance(earlier, list) else []) if isinstance(e, dict)]
+    return Update(version=version, url=url, earlier=earlier, notes_url=str(d.get("notes_url", "")),
                   notes=str(d.get("notes", "")), sha256=str(d.get("sha256", "")))
 
 

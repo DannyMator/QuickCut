@@ -8,7 +8,8 @@ from PySide6.QtGui import QColor, QContextMenuEvent, QValidator
 from PySide6.QtWidgets import (
     QColorDialog, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QProgressBar,
-    QPushButton, QSpinBox, QStyledItemDelegate, QToolButton, QVBoxLayout,
+    QPushButton, QSpinBox, QStyledItemDelegate, QTextBrowser, QToolButton,
+    QVBoxLayout,
 )
 
 from .model import FPS, MAX_NAME, fmt_time
@@ -175,6 +176,27 @@ class UpdateBar(QFrame):
         self.btn_download.setText("Try Again")
         self._state(f"Couldn't download <b>QuickCut {version}</b>.",
                     self.btn_download, self.btn_close)
+
+
+class NotesDialog(QDialog):
+    """Release notes, in a view that scrolls when they're long."""
+
+    def __init__(self, title: str, notes: str, accept: str = "", parent=None):
+        """accept: text of an extra button that closes the dialog as accepted."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(620, 560)
+        v = QVBoxLayout(self)
+        self.view = QTextBrowser()
+        self.view.setOpenExternalLinks(True)
+        self.view.setMarkdown(notes)
+        v.addWidget(self.view)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        if accept:
+            buttons.addButton(accept, QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        v.addWidget(buttons)
 
 
 # columns of (section, [(keys or gesture, what it does)])

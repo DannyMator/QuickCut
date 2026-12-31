@@ -77,11 +77,35 @@ def test_publish_manifest_round_trips():
     assert up.version == "0.3.0" and up.notes == "### Added\n- thing" and up.sha256 == "ff" * 32
 
 
+def test_notes_cover_every_missed_version():
+    m = publish_public.make_manifest("0.10.0", "s.exe", "ff", "- ten", earlier=[
+        ("0.9.1", "- nine one"), ("0.9.0", "- nine"), ("0.8.0", "- eight")])
+    up = updates.parse_manifest(json.dumps(m))
+    assert up.notes_since("0.8.0") == ("## 0.10.0\n\n- ten\n\n## 0.9.1\n\n- nine one\n\n"
+                                       "## 0.9.0\n\n- nine")
+    assert up.notes_since("0.9.1") == "- ten"            # nothing missed: no heading needed
+
+
+@pytest.mark.parametrize("earlier", [None, "junk", [1, {}, {"version": "x", "notes": "y"}]])
+def test_bad_or_missing_earlier_notes_are_ignored(earlier):
+    up = updates.parse_manifest(json.dumps(
+        {"version": "9.0.0", "url": "https://x/s.exe", "notes": "- nine", "earlier": earlier}))
+    assert up.notes_since("0.1.0") == "- nine"
+
+
+def test_manifest_stays_small_enough_for_the_app():
+    old = [(f"0.{i}.0", "▸" * 9000) for i in range(99, 0, -1)]
+    m = publish_public.make_manifest("1.0.0", "s.exe", "ff", "- one", earlier=old)
+    assert [e["version"] for e in m["earlier"]] == ["0.99.0", "0.98.0"]     # the newest ones
+    assert len(json.dumps(m, indent=2)) < 256 * 1024      # "▸" takes six bytes in there
+
+
 def test_publish_manifest_only_uses_local_installer(tmp_path, capsys):
     (tmp_path / f"QuickCut-Setup-{__version__}.exe").write_bytes(b"installer")
     assert publish_public.main([f"v{__version__}", "--dir", str(tmp_path), "--manifest-only"]) == 0
     m = json.loads(capsys.readouterr().out)
     assert m["version"] == __version__
+    assert m["earlier"][-1]["version"] == "0.1.0" and all(e["notes"] for e in m["earlier"])
     assert m["sha256"] == publish_public.sha256(str(tmp_path / f"QuickCut-Setup-{__version__}.exe"))
 
 
@@ -130,6 +154,26 @@ def test_update_bar_shows_and_skip_is_remembered(bare_window, tmp_path, monkeypa
     assert w.update_bar.isHidden()
     w.check_for_updates(manual=True)                        # a manual check shows it anyway
     assert wait_for(lambda: w.update_bar.isVisible())
+
+
+def test_whats_new_lists_missed_versions(bare_window, tmp_path, monkeypatch):
+    from quickcut.widgets import NotesDialog
+    w = bare_window
+    monkeypatch.setenv("QUICKCUT_UPDATE_URL", write_manifest(
+        tmp_path / "l.json", "999.0.0", notes="- newest",
+        earlier=[{"version": "998.0.0", "notes": "- before"},
+                 {"version": __version__, "notes": "- already have it"}]))
+    w.check_for_updates(manual=True)
+    assert wait_for(lambda: w.update_bar.isVisible())
+    shown, downloads = [], []
+    monkeypatch.setattr(w, "download_update", lambda: downloads.append(1))
+    monkeypatch.setattr(NotesDialog, "exec",
+                        lambda d: shown.append(d.view.toPlainText()) or len(shown) == 2)
+    w.update_bar.btn_notes.click()                           # closed
+    assert "newest" in shown[0] and "998.0.0" in shown[0] and "before" in shown[0]
+    assert "already have it" not in shown[0] and not downloads
+    w.update_bar.btn_notes.click()                           # its Download button
+    assert downloads == [1]
 
 
 def test_manual_check_reports_up_to_date_and_errors(bare_window, tmp_path, monkeypatch):

@@ -62,6 +62,13 @@ def section(text: str, version: str) -> str:
     return m.group(1).strip()
 
 
+def earlier(text: str, version: str) -> list[tuple[str, str]]:
+    """(version, notes) of every release in the changelog before `version`, newest first."""
+    found = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", text, re.M)
+    return [(v, section(text, v)) for v in sorted(found, key=_key, reverse=True)
+            if _key(v) < _key(version)]
+
+
 def bump(version: str):
     if not SEMVER.fullmatch(version):
         raise SystemExit(f"'{version}' isn't a version like 1.2.3")

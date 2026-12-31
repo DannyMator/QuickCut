@@ -27,6 +27,8 @@ import release  # noqa: E402
 
 SOURCE_REPO = "DannyMator/quickcut"
 RELEASES_REPO = "DannyMator/quickcut-releases"
+# The app reads at most 256 KB of latest.json, so very old notes are left out.
+MAX_EARLIER = 150_000      # bytes of earlier versions' notes, as written in the file
 
 
 def gh() -> str:
@@ -45,8 +47,16 @@ def sha256(path: str) -> str:
 
 
 def make_manifest(version: str, setup_name: str, digest: str, notes: str,
-                  published: str | None = None, repo: str = RELEASES_REPO) -> dict:
+                  published: str | None = None, repo: str = RELEASES_REPO,
+                  earlier: list[tuple[str, str]] = ()) -> dict:
+    """earlier: (version, notes) of the releases before this one, newest first."""
     tag = f"v{version}"
+    kept, size = [], 0
+    for v, n in earlier:
+        size += len(json.dumps(n))
+        if size > MAX_EARLIER:
+            break
+        kept.append({"version": v, "notes": n})
     return {
         "version": version,
         "url": f"https://github.com/{repo}/releases/download/{tag}/{setup_name}",
@@ -54,6 +64,7 @@ def make_manifest(version: str, setup_name: str, digest: str, notes: str,
         "notes": notes.strip(),
         "sha256": digest,
         "published": published or _dt.date.today().isoformat(),
+        "earlier": kept,       # for "What's New" when someone skipped versions
     }
 
 
@@ -73,7 +84,8 @@ def main(argv=None) -> int:
     if not release.SEMVER.fullmatch(a.tag.lstrip("v")):
         raise SystemExit(f"not a version tag: {a.tag}")
     tag, version = "v" + a.tag.lstrip("v"), a.tag.lstrip("v")
-    notes = release.section(release._read(release.CHANGELOG), version)
+    changelog = release._read(release.CHANGELOG)
+    notes = release.section(changelog, version)
 
     folder = a.dir
     if not folder:
@@ -83,7 +95,8 @@ def main(argv=None) -> int:
                         "--pattern", "QuickCut-Setup-*", "--dir", folder, "--clobber"],
                        check=True)
     setup = find_setup(folder, version)
-    manifest = make_manifest(version, os.path.basename(setup), sha256(setup), notes)
+    manifest = make_manifest(version, os.path.basename(setup), sha256(setup), notes,
+                             earlier=release.earlier(changelog, version))
     if a.manifest_only:
         print(json.dumps(manifest, indent=2))
         return 0
